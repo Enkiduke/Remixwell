@@ -1,0 +1,9 @@
+node_modules
+dist
+release
+*.log
+*.local
+*.tsbuildinfo
+.vscode/*
+!.vscode/extensions.json
+.idea

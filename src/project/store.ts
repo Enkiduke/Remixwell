@@ -1,0 +1,252 @@
+import { create } from 'zustand';
+import { getEffect } from '../effects/registry';
+import { defaultParams, makeEffect } from '../effects/stack';
+import type { ParamValue } from '../effects/types';
+import {
+  DEFAULT_IMAGE_DURATION, DEFAULT_TRANSFORM, MIN_CLIP_DURATION,
+  type MediaAsset, type Project, type Transition, type VideoClip,
+} from './types';
+
+export type PanelId = 'media' | 'effects' | 'transitions' | 'text' | 'audio' | 'export';
+
+let idCounter = 0;
+export const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${(idCounter++).toString(36)}`;
+
+export function emptyProject(): Project {
+  return {
+    version: 1,
+    name: 'Untitled video',
+    settings: { width: 1920, height: 1080, fps: 30 },
+    assets: [],
+    clips: [],
+    audio: null,
+  };
+}
+
+const HISTORY_LIMIT = 100;
+
+interface EditorState {
+  project: Project;
+  past: Project[];
+  future: Project[];
+  selectedClipId: string | null;
+  panel: PanelId;
+  panelOpen: boolean;
+  /** Pixels per second on the timeline. */
+  zoom: number;
+
+  setPanel(panel: PanelId): void;
+  setPanelOpen(open: boolean): void;
+  selectClip(id: string | null): void;
+  setZoom(zoom: number): void;
+  undo(): void;
+  redo(): void;
+  rename(name: string): void;
+  setResolution(width: number, height: number): void;
+
+  addAssets(assets: MediaAsset[]): void;
+  removeAsset(id: string): void;
+  /** Appends (or inserts) a clip of the asset; audio assets become the song instead. */
+  addToTimeline(assetId: string, index?: number): void;
+  removeClip(id: string): void;
+  moveClip(id: string, toIndex: number): void;
+  splitClip(id: string, clipTime: number): void;
+  setClipDuration(id: string, duration: number): void;
+  /** Moves the clip's start by `delta` seconds (trim from the left). */
+  trimClipStart(id: string, delta: number): void;
+  updateClip(id: string, patch: Partial<VideoClip>): void;
+  setTransition(clipId: string, transition: Transition | undefined): void;
+  setTransitionAll(transition: Transition | undefined): void;
+
+  addEffect(clipId: string, type: string): void;
+  setEffectParam(clipId: string, effectId: string, key: string, value: ParamValue): void;
+  toggleEffect(clipId: string, effectId: string): void;
+  removeEffect(clipId: string, effectId: string): void;
+  moveEffect(clipId: string, effectId: string, toIndex: number): void;
+  resetEffect(clipId: string, effectId: string): void;
+  /** Copies one clip's effect stack onto every other clip. */
+  applyEffectsToAll(clipId: string): void;
+
+  setAudio(assetId: string | null): void;
+  setAudioVolume(volume: number): void;
+}
+
+const assetOf = (project: Project, id: string) => project.assets.find((asset) => asset.id === id);
+
+/** Longest a clip may be: images are unlimited, video is limited by the source after the in-point. */
+function maxDuration(project: Project, clip: VideoClip) {
+  const asset = assetOf(project, clip.assetId);
+  if (!asset || asset.kind !== 'video') return Infinity;
+  return Math.max(MIN_CLIP_DURATION, asset.duration - clip.inPoint);
+}
+
+export const useEditor = create<EditorState>((set, get) => {
+  let lastMerge = { key: '', at: 0 };
+  /**
+   * Applies an undoable change to the project. Changes sharing a `mergeKey` within a second (one slider drag) collapse
+   * into a single undo step.
+   */
+  const commit = (recipe: (project: Project) => Project, mergeKey?: string) => {
+    const { project, past } = get();
+    const next = recipe(project);
+    if (next === project) return;
+    const now = performance.now();
+    const merge = !!mergeKey && mergeKey === lastMerge.key && now - lastMerge.at < 1000 && past.length > 0;
+    lastMerge = { key: mergeKey ?? '', at: now };
+    set({ project: next, past: merge ? past : [...past.slice(-HISTORY_LIMIT + 1), project], future: [] });
+  };
+  const mapClip = (id: string, fn: (clip: VideoClip, project: Project) => VideoClip, mergeKey?: string) =>
+    commit((project) => ({ ...project, clips: project.clips.map((clip) => (clip.id === id ? fn(clip, project) : clip)) }), mergeKey);
+
+  return {
+    project: emptyProject(),
+    past: [],
+    future: [],
+    selectedClipId: null,
+    panel: 'media',
+    panelOpen: true,
+    zoom: 40,
+
+    setPanel: (panel) => set({ panel, panelOpen: true }),
+    setPanelOpen: (panelOpen) => set({ panelOpen }),
+    selectClip: (id) => set({ selectedClipId: id }),
+    setZoom: (zoom) => set({ zoom: Math.max(4, Math.min(400, zoom)) }),
+    undo: () => {
+      const { past, project, future } = get();
+      if (past.length === 0) return;
+      set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] });
+    },
+    redo: () => {
+      const { past, project, future } = get();
+      if (future.length === 0) return;
+      set({ project: future[0], past: [...past, project], future: future.slice(1) });
+    },
+    rename: (name) => commit((p) => ({ ...p, name })),
+    setResolution: (width, height) => commit((p) => ({ ...p, settings: { ...p.settings, width, height } })),
+
+    addAssets: (assets) => commit((p) => ({ ...p, assets: [...p.assets, ...assets] })),
+    removeAsset: (id) => {
+      commit((p) => ({
+        ...p,
+        assets: p.assets.filter((asset) => asset.id !== id),
+        clips: p.clips.filter((clip) => clip.assetId !== id),
+        audio: p.audio?.assetId === id ? null : p.audio,
+      }));
+      const selected = get().selectedClipId;
+      if (selected && !get().project.clips.some((clip) => clip.id === selected)) set({ selectedClipId: null });
+    },
+    addToTimeline: (assetId, index) => {
+      const asset = assetOf(get().project, assetId);
+      if (!asset) return;
+      if (asset.kind === 'audio') { get().setAudio(assetId); return; }
+      const clip: VideoClip = {
+        id: newId('clip'),
+        assetId,
+        duration: asset.kind === 'video' ? asset.duration : DEFAULT_IMAGE_DURATION,
+        inPoint: 0,
+        transform: { ...DEFAULT_TRANSFORM },
+        effects: [],
+      };
+      commit((p) => {
+        const clips = [...p.clips];
+        clips.splice(index ?? clips.length, 0, clip);
+        return { ...p, clips };
+      });
+      set({ selectedClipId: clip.id });
+    },
+    removeClip: (id) => {
+      commit((p) => ({ ...p, clips: p.clips.filter((clip) => clip.id !== id) }));
+      if (get().selectedClipId === id) set({ selectedClipId: null });
+    },
+    moveClip: (id, toIndex) => commit((p) => {
+      const from = p.clips.findIndex((clip) => clip.id === id);
+      if (from < 0) return p;
+      const clips = [...p.clips];
+      const [clip] = clips.splice(from, 1);
+      const target = Math.max(0, Math.min(clips.length, toIndex > from ? toIndex - 1 : toIndex));
+      if (target === from) return p;
+      clips.splice(target, 0, clip);
+      return { ...p, clips };
+    }),
+    splitClip: (id, clipTime) => {
+      const right: { id?: string } = {};
+      commit((p) => {
+        const index = p.clips.findIndex((clip) => clip.id === id);
+        const clip = p.clips[index];
+        if (!clip || clipTime < MIN_CLIP_DURATION || clip.duration - clipTime < MIN_CLIP_DURATION) return p;
+        const asset = assetOf(p, clip.assetId);
+        const left: VideoClip = { ...clip, duration: clipTime };
+        const second: VideoClip = {
+          ...clip,
+          id: newId('clip'),
+          duration: clip.duration - clipTime,
+          inPoint: asset?.kind === 'video' ? clip.inPoint + clipTime : 0,
+          effects: clip.effects.map((effect) => ({ ...effect, id: newId('fx'), params: { ...effect.params } })),
+          transitionIn: undefined,
+        };
+        right.id = second.id;
+        const clips = [...p.clips];
+        clips.splice(index, 1, left, second);
+        return { ...p, clips };
+      });
+      if (right.id) set({ selectedClipId: right.id });
+    },
+    setClipDuration: (id, duration) => mapClip(id, (clip, p) => ({
+      ...clip, duration: Math.max(MIN_CLIP_DURATION, Math.min(maxDuration(p, clip), duration)),
+    }), `dur:${id}`),
+    trimClipStart: (id, delta) => mapClip(id, (clip, p) => {
+      const asset = assetOf(p, clip.assetId);
+      const isVideo = asset?.kind === 'video';
+      // Video can't start before its first frame; images can grow freely.
+      const minDelta = isVideo ? -clip.inPoint : -Infinity;
+      const d = Math.max(minDelta, Math.min(clip.duration - MIN_CLIP_DURATION, delta));
+      return { ...clip, inPoint: isVideo ? clip.inPoint + d : 0, duration: clip.duration - d };
+    }),
+    updateClip: (id, patch) => mapClip(id, (clip) => ({ ...clip, ...patch }), `clip:${id}:${Object.keys(patch).join()}`),
+    setTransition: (clipId, transition) => mapClip(clipId, (clip) => ({ ...clip, transitionIn: transition }), transition ? `tr:${clipId}:${transition.type}` : undefined),
+    setTransitionAll: (transition) => commit((p) => ({
+      ...p, clips: p.clips.map((clip, index) => (index === 0 ? clip : { ...clip, transitionIn: transition && { ...transition } })),
+    })),
+
+    addEffect: (clipId, type) => mapClip(clipId, (clip) => ({ ...clip, effects: [...clip.effects, makeEffect(type, {}, newId('fx'))] })),
+    setEffectParam: (clipId, effectId, key, value) => mapClip(clipId, (clip) => ({
+      ...clip,
+      effects: clip.effects.map((effect) => (effect.id === effectId ? { ...effect, params: { ...effect.params, [key]: value } } : effect)),
+    }), `fx:${effectId}:${key}`),
+    toggleEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({
+      ...clip, effects: clip.effects.map((effect) => (effect.id === effectId ? { ...effect, enabled: !effect.enabled } : effect)),
+    })),
+    removeEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({ ...clip, effects: clip.effects.filter((effect) => effect.id !== effectId) })),
+    moveEffect: (clipId, effectId, toIndex) => mapClip(clipId, (clip) => {
+      const effects = [...clip.effects];
+      const from = effects.findIndex((effect) => effect.id === effectId);
+      if (from < 0) return clip;
+      const [effect] = effects.splice(from, 1);
+      effects.splice(Math.max(0, Math.min(effects.length, toIndex)), 0, effect);
+      return { ...clip, effects };
+    }),
+    resetEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({
+      ...clip,
+      effects: clip.effects.map((effect) => {
+        const def = getEffect(effect.type);
+        return effect.id === effectId && def ? { ...effect, params: defaultParams(def.params) } : effect;
+      }),
+    })),
+    applyEffectsToAll: (clipId) => commit((p) => {
+      const source = p.clips.find((clip) => clip.id === clipId);
+      if (!source) return p;
+      return {
+        ...p,
+        clips: p.clips.map((clip) => (clip.id === clipId ? clip : {
+          ...clip, effects: source.effects.map((effect) => ({ ...effect, id: newId('fx'), params: { ...effect.params } })),
+        })),
+      };
+    }),
+
+    setAudio: (assetId) => commit((p) => ({ ...p, audio: assetId ? { assetId, offset: 0, volume: 1 } : null })),
+    setAudioVolume: (volume) => commit((p) => (p.audio ? { ...p, audio: { ...p.audio, volume } } : p)),
+  };
+});
+
+export const selectSelectedClip = (state: EditorState) =>
+  state.project.clips.find((clip) => clip.id === state.selectedClipId) ?? null;
