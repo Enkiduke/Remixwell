@@ -7,6 +7,7 @@ import { selectSelectedClip, useEditor } from '../project/store';
 import { formatTime } from '../project/timeline';
 import { TRANSITIONS } from '../project/transitions';
 import type { ClipTransform, MotionPreset, VideoClip } from '../project/types';
+import { Slider } from './controls';
 
 type TabId = 'effects' | 'adjust' | 'clip';
 
@@ -148,16 +149,6 @@ const MOTIONS: Array<{ id: MotionPreset; label: string }> = [
   { id: 'panLeft', label: 'Pan left' }, { id: 'panRight', label: 'Pan right' }, { id: 'panUp', label: 'Pan up' }, { id: 'panDown', label: 'Pan down' },
 ];
 
-function Slider({ label, value, min, max, step, onChange, format = (v: number) => v.toFixed(2), reset }: {
-  label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; format?: (v: number) => string; reset?: number;
-}) {
-  return (
-    <div className="param">
-      <label>{label}<span className="value">{format(value)}</span></label>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} onDoubleClick={() => reset !== undefined && onChange(reset)} />
-    </div>
-  );
-}
 
 function Framing({ clip }: { clip: VideoClip }) {
   const updateClip = useEditor((s) => s.updateClip);

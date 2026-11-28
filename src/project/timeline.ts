@@ -19,7 +19,8 @@ export function videoDuration(clips: VideoClip[]): number {
 export function projectDuration(project: Project): number {
   const audio = project.audio ? project.assets.find((asset) => asset.id === project.audio!.assetId) : undefined;
   const audioEnd = audio ? project.audio!.offset + audio.duration : 0;
-  return Math.max(videoDuration(project.clips), audioEnd);
+  const lyricsEnd = project.lyrics?.lines.reduce((max, line) => Math.max(max, line.endTime), 0) ?? 0;
+  return Math.max(videoDuration(project.clips), audioEnd, lyricsEnd);
 }
 
 /** A transition can never be longer than either clip it joins can give up (half its length each side). */

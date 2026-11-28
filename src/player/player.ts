@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { AudioEngine } from '../audio/AudioEngine';
+import { analyzeAudioBuffer } from '../audio/analysisClient';
+import type { AudioFeatureSet } from '../types';
 import { PlaybackClock } from '../audio/PlaybackClock';
 import { projectDuration } from '../project/timeline';
 import { useEditor } from '../project/store';
@@ -24,6 +26,10 @@ class Player {
   private wallStart = 0;
   private wallOffset = 0;
   private pausedAt = 0;
+  private analysis: AbortController | null = null;
+  private featureCache = new WeakMap<AudioBuffer, AudioFeatureSet>();
+  /** Per-frame audio features of the audible song, driving audio-reactive effects. */
+  features: AudioFeatureSet | undefined;
 
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -44,11 +50,32 @@ class Player {
   /** Loads the song file (or clears it). */
   async setAudioFile(file: File | null) {
     this.pause();
-    if (!file) { this.audio.stop(); this.hasAudio = false; return; }
+    this.analysis?.abort();
+    this.features = undefined;
+    if (!file) { this.audio.stop(); this.hasAudio = false; this.redraw(); return; }
     const duration = await this.audio.loadFile(file);
-    if (duration !== null) this.hasAudio = true;
+    if (duration === null) return;
+    this.hasAudio = true;
     this.audio.seek(this.pausedAt);
     this.redraw();
+    const buffer = this.audio.originalAudioBuffer;
+    if (buffer) void this.analyze(buffer);
+  }
+
+  /** Recomputes the audio-reactive features for `buffer` (e.g. after mastering) off the main thread. */
+  async analyze(buffer: AudioBuffer) {
+    this.analysis?.abort();
+    const cached = this.featureCache.get(buffer);
+    if (cached) { this.features = cached; this.redraw(); return; }
+    const controller = new AbortController();
+    this.analysis = controller;
+    try {
+      const features = await analyzeAudioBuffer(buffer, 60, undefined, controller.signal);
+      this.featureCache.set(buffer, features);
+      if (!controller.signal.aborted) { this.features = features; this.redraw(); }
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('[player] audio analysis failed', error);
+    }
   }
 
   duration() { return projectDuration(useEditor.getState().project); }

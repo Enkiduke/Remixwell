@@ -76,4 +76,17 @@ describe('editor store', () => {
     useEditor.getState().moveClip(first.id, 2);
     expect(useEditor.getState().project.clips.map((c) => c.assetId)).toEqual(['vid', 'img']);
   });
+
+  it('keeps lyric lines sorted and valid', () => {
+    const s = useEditor.getState();
+    s.setLyrics({ lines: [{ id: 0, startTime: 5, endTime: 8, text: 'b' }, { id: 1, startTime: 1, endTime: 4, text: 'a' }] });
+    expect(useEditor.getState().project.lyrics!.lines.map((l) => l.text)).toEqual(['a', 'b']);
+    useEditor.getState().updateLyricLine(1, { startTime: 9, endTime: 2 });
+    const lines = useEditor.getState().project.lyrics!.lines;
+    expect(lines.map((l) => l.text)).toEqual(['b', 'a']);
+    expect(lines[1].endTime).toBeGreaterThan(lines[1].startTime);
+    expect(projectDuration(useEditor.getState().project)).toBeCloseTo(9.1);
+    useEditor.getState().insertLyricLine(0);
+    expect(useEditor.getState().project.lyrics!.lines).toHaveLength(3);
+  });
 });

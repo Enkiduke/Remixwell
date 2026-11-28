@@ -112,10 +112,17 @@ export class LyricsRenderer {
 
   /** Clears the canvas and draws the lyric state at `currentTime`. */
   render(currentTime: number, lyrics: LyricsData | null, lyricStyle: LyricStyle) {
-    this.ctx.clearRect(0, 0, this._width, this._height);
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this._width, this._height);
     if (!lyrics || lyrics.lines.length === 0) return;
     const theme = THEMES[lyricStyle.theme || 'dreamy'];
-    this.drawLyricsSystem(this.ctx, this._width, this._height, currentTime, lyrics, lyricStyle, theme);
+    // Styles are authored in pixels for a 1080-pixel short side; scale so the preview and any export size match.
+    const k = Math.min(this._width, this._height) / 1080;
+    ctx.save();
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    this.drawLyricsSystem(ctx, this._width / k, this._height / k, currentTime, lyrics, lyricStyle, theme);
+    ctx.restore();
   }
 
   private drawLyricsSystem(

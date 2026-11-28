@@ -1,4 +1,6 @@
 import type { EffectInstance } from '../effects/types';
+import type { ImportedGoogleFont } from '../fonts/googleFonts';
+import type { LyricsData, LyricStyle } from '../types';
 
 export type MediaKind = 'image' | 'video' | 'audio';
 
@@ -78,6 +80,11 @@ export interface Project {
   /** The main video track. Clips play back to back in order (a "magnetic" track, like Clipchamp's). */
   clips: VideoClip[];
   audio: AudioTrack | null;
+  /** Timed lyrics, drawn over the video. */
+  lyrics: LyricsData | null;
+  lyricStyle: LyricStyle;
+  /** Fonts the user added beyond the built-in list. */
+  fonts: ImportedGoogleFont[];
 }
 
 /** A clip with its resolved position on the timeline. */

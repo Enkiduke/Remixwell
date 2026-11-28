@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Tooltip } from '@fluentui/react-components';
 import { ArrowFit24Regular, Cut24Regular, Delete24Regular, ZoomIn24Regular, ZoomOut24Regular, ImageMultiple24Regular, MusicNote224Regular, TextT24Regular, SlideTransition24Regular, Add24Regular } from '@fluentui/react-icons';
-import { player, usePlaying } from '../player/player';
+import { player, usePlayhead, usePlaying } from '../player/player';
+import type { LyricLine } from '../types';
 import { useEditor } from '../project/store';
 import { formatTime, placeClips, projectDuration, effectiveTransitionDuration } from '../project/timeline';
 import { DND, transitionLabel } from '../project/transitions';
@@ -206,7 +207,9 @@ export function Timeline() {
 
           {/* lyrics track */}
           <div className="track lyrics">
-            <div className="track-empty" style={{ cursor: 'pointer' }} onClick={() => editor.setPanel('text')}><TextT24Regular fontSize={16} />Lyrics: add them in the Lyrics panel</div>
+            {project.lyrics && project.lyrics.lines.length > 0
+              ? <LyricTrack lines={project.lyrics.lines} zoom={zoom} timeToX={timeToX} />
+              : <div className="track-empty" style={{ cursor: 'pointer' }} onClick={() => editor.setPanel('text')}><TextT24Regular fontSize={16} />Add lyrics in the Lyrics panel</div>}
           </div>
 
           {/* audio track */}
@@ -225,6 +228,54 @@ export function Timeline() {
         </div>
       </div>
     </section>
+  );
+}
+
+/** Lyric lines as blocks: click to jump there, drag an edge to retime. */
+function LyricTrack({ lines, zoom, timeToX }: { lines: LyricLine[]; zoom: number; timeToX: (t: number) => number }) {
+  const time = usePlayhead();
+  const [edit, setEdit] = useState<{ id: number; edge: 'l' | 'r'; dx: number } | null>(null);
+  const activeId = [...lines].reverse().find((l) => time >= l.startTime && time < l.endTime)?.id;
+
+  const beginEdge = (event: ReactPointerEvent, line: LyricLine, edge: 'l' | 'r') => {
+    event.stopPropagation();
+    const startX = event.clientX;
+    let dx = 0;
+    const move = (e: PointerEvent) => { dx = e.clientX - startX; setEdit({ id: line.id, edge, dx }); };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      setEdit(null);
+      const d = dx / zoom;
+      if (Math.abs(dx) < 2) return;
+      const { updateLyricLine } = useEditor.getState();
+      if (edge === 'l') updateLyricLine(line.id, { startTime: Math.min(line.endTime - 0.1, line.startTime + d) });
+      else updateLyricLine(line.id, { endTime: Math.max(line.startTime + 0.1, line.endTime + d) });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  return (
+    <>
+      {lines.map((line) => {
+        let left = timeToX(line.startTime);
+        let width = Math.max(2, (line.endTime - line.startTime) * zoom);
+        if (edit?.id === line.id) {
+          if (edit.edge === 'l') { const d = Math.min(edit.dx, width - 4); left += d; width -= d; }
+          else width = Math.max(4, width + edit.dx);
+        }
+        return (
+          <div key={line.id} className={`lyric-block${line.id === activeId ? ' active' : ''}`} style={{ left, width }} title={line.text}
+            onPointerDown={(e) => { e.stopPropagation(); player.seek(line.startTime); }}
+            onDoubleClick={() => useEditor.getState().setPanel('text')}>
+            {line.text || '…'}
+            <div className="lh l" onPointerDown={(e) => beginEdge(e, line, 'l')} />
+            <div className="lh r" onPointerDown={(e) => beginEdge(e, line, 'r')} />
+          </div>
+        );
+      })}
+    </>
   );
 }
 

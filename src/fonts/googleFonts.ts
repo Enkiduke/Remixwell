@@ -3,12 +3,31 @@ export interface ImportedGoogleFont {
   cssUrl: string;
 }
 
-export const DEFAULT_IMPORTED_GOOGLE_FONTS: ImportedGoogleFont[] = [
-  {
-    family: 'Roboto',
-    cssUrl: 'https://fonts.googleapis.com/css2?family=Roboto:wght@100;300;400;500;700;900&display=swap',
-  },
+// Axis specs per family: Google returns an error for weights a family doesn't have, so each is listed explicitly.
+const BUILT_IN_FAMILIES: Array<[string, string]> = [
+  ['Roboto', ':ital,wght@0,100..900;1,100..900'],
+  ['Inter', ':ital,wght@0,100..900;1,100..900'],
+  ['Montserrat', ':ital,wght@0,100..900;1,100..900'],
+  ['Poppins', ':ital,wght@0,300;0,400;0,600;0,800;1,400;1,700'],
+  ['Oswald', ':wght@200..700'],
+  ['Bebas Neue', ''],
+  ['Anton', ''],
+  ['Playfair Display', ':ital,wght@0,400..900;1,400..900'],
+  ['Lora', ':ital,wght@0,400..700;1,400..700'],
+  ['Cormorant Garamond', ':ital,wght@0,300..700;1,300..700'],
+  ['Dancing Script', ':wght@400..700'],
+  ['Caveat', ':wght@400..700'],
+  ['Pacifico', ''],
+  ['Permanent Marker', ''],
+  ['Space Grotesk', ':wght@300..700'],
+  ['Righteous', ''],
 ];
+
+/** Fonts offered out of the box (all Google Fonts, loaded on first use). */
+export const DEFAULT_IMPORTED_GOOGLE_FONTS: ImportedGoogleFont[] = BUILT_IN_FAMILIES.map(([family, axes]) => ({
+  family,
+  cssUrl: `https://fonts.googleapis.com/css2?family=${family.replace(/\s+/g, '+')}${axes}&display=swap`,
+}));
 
 const GOOGLE_CSS_HOST = 'fonts.googleapis.com';
 const GOOGLE_CSS_PATH = '/css2';

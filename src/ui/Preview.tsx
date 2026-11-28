@@ -33,7 +33,10 @@ export function Preview() {
     }
     compositorRef.current = compositor;
     compositor.setProject(useEditor.getState().project);
-    player.attach(compositor, () => ({}));
+    player.attach(compositor, () => {
+      const { lyrics, lyricStyle } = useEditor.getState().project;
+      return { lyrics, lyricStyle, features: player.features };
+    });
     const unsubscribe = useEditor.subscribe((state, prev) => {
       if (state.project !== prev.project) {
         compositor.setProject(state.project);

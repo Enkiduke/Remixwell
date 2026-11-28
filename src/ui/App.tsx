@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { player } from '../player/player';
 import { assetFiles } from '../project/media';
+import { songLoaded } from '../mastering/controller';
+import { DEFAULT_IMPORTED_GOOGLE_FONTS, ensureCanvasFont, loadGoogleFont } from '../fonts/googleFonts';
 import { useEditor } from '../project/store';
 import { LeftRail } from './LeftRail';
 import { SidePanel } from './SidePanel';
@@ -17,8 +19,18 @@ export function App() {
 
   // Load the song into the transport whenever the audio track changes.
   useEffect(() => {
-    void player.setAudioFile(audioAssetId ? assetFiles.get(audioAssetId) ?? null : null);
+    void player.setAudioFile(audioAssetId ? assetFiles.get(audioAssetId) ?? null : null)
+      .then(() => songLoaded(audioAssetId ? player.audio.originalAudioBuffer : null));
   }, [audioAssetId]);
+
+  // Load the lyric font when it changes; the canvas can only draw it once the browser has it.
+  const fontFamily = useEditor((s) => s.project.lyricStyle.typography.fontFamily);
+  const fontWeight = useEditor((s) => s.project.lyricStyle.typography.fontWeight);
+  useEffect(() => {
+    const font = [...DEFAULT_IMPORTED_GOOGLE_FONTS, ...useEditor.getState().project.fonts].find((f) => f.family === fontFamily);
+    if (font) loadGoogleFont(font);
+    void ensureCanvasFont(fontFamily, fontWeight).then(() => player.redraw());
+  }, [fontFamily, fontWeight]);
 
   useKeyboardShortcuts();
 

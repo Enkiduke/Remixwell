@@ -27,3 +27,10 @@ createRoot(document.getElementById('root')!).render(
     </FluentProvider>
   </StrictMode>,
 );
+
+// Dev-only handle for debugging and automated checks in the browser console.
+if (import.meta.env.DEV) {
+  void Promise.all([import('./project/store'), import('./player/player'), import('./ui/SidePanel')]).then(([store, p, panel]) => {
+    Object.assign(window, { __rw: { useEditor: store.useEditor, player: p.player, importAndAdd: panel.importAndAdd } });
+  });
+}

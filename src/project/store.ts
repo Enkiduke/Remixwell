@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { getEffect } from '../effects/registry';
 import { defaultParams, makeEffect } from '../effects/stack';
 import type { ParamValue } from '../effects/types';
+import { DEFAULT_LYRIC_STYLE } from '../lyrics/defaultStyle';
+import type { ImportedGoogleFont } from '../fonts/googleFonts';
+import type { LyricLine, LyricsData, LyricStyle } from '../types';
 import {
   DEFAULT_IMAGE_DURATION, DEFAULT_TRANSFORM, MIN_CLIP_DURATION,
   type MediaAsset, type Project, type Transition, type VideoClip,
@@ -20,6 +23,9 @@ export function emptyProject(): Project {
     assets: [],
     clips: [],
     audio: null,
+    lyrics: null,
+    lyricStyle: DEFAULT_LYRIC_STYLE,
+    fonts: [],
   };
 }
 
@@ -66,6 +72,14 @@ interface EditorState {
   resetEffect(clipId: string, effectId: string): void;
   /** Copies one clip's effect stack onto every other clip. */
   applyEffectsToAll(clipId: string): void;
+
+  setLyrics(lyrics: LyricsData | null): void;
+  updateLyricLine(id: number, patch: Partial<LyricLine>): void;
+  removeLyricLine(id: number): void;
+  /** Inserts an empty line after `afterId` (or at the end). */
+  insertLyricLine(afterId?: number): void;
+  setLyricStyle(style: LyricStyle, mergeKey?: string): void;
+  addFonts(fonts: ImportedGoogleFont[]): void;
 
   setAudio(assetId: string | null): void;
   setAudioVolume(volume: number): void;
@@ -243,10 +257,41 @@ export const useEditor = create<EditorState>((set, get) => {
       };
     }),
 
+    setLyrics: (lyrics) => commit((p) => ({ ...p, lyrics: lyrics && { ...lyrics, lines: sortLines(lyrics.lines) } })),
+    updateLyricLine: (id, patch) => commit((p) => {
+      if (!p.lyrics) return p;
+      const lines = p.lyrics.lines.map((line) => (line.id === id ? normalizeLine({ ...line, ...patch, chars: patch.text !== undefined ? undefined : line.chars }) : line));
+      return { ...p, lyrics: { ...p.lyrics, lines: sortLines(lines) } };
+    }, `lyric:${id}:${Object.keys(patch).join()}`),
+    removeLyricLine: (id) => commit((p) => (p.lyrics ? { ...p, lyrics: { ...p.lyrics, lines: p.lyrics.lines.filter((line) => line.id !== id) } } : p)),
+    insertLyricLine: (afterId) => commit((p) => {
+      const lines = p.lyrics?.lines ?? [];
+      const nextId = lines.reduce((max, line) => Math.max(max, line.id), -1) + 1;
+      const after = lines.find((line) => line.id === afterId) ?? lines[lines.length - 1];
+      const start = after ? after.endTime : 0;
+      const line: LyricLine = { id: nextId, startTime: start, endTime: start + 3, text: '' };
+      return { ...p, lyrics: { ...(p.lyrics ?? {}), lines: sortLines([...lines, line]) } };
+    }),
+    setLyricStyle: (lyricStyle, mergeKey) => commit((p) => ({ ...p, lyricStyle }), mergeKey ?? 'lyricStyle'),
+    addFonts: (fonts) => commit((p) => {
+      const known = new Set(p.fonts.map((f) => f.family.toLowerCase()));
+      const added = fonts.filter((f) => !known.has(f.family.toLowerCase()));
+      return added.length ? { ...p, fonts: [...p.fonts, ...added] } : p;
+    }),
+
     setAudio: (assetId) => commit((p) => ({ ...p, audio: assetId ? { assetId, offset: 0, volume: 1 } : null })),
     setAudioVolume: (volume) => commit((p) => (p.audio ? { ...p, audio: { ...p.audio, volume } } : p)),
   };
 });
+
+function normalizeLine(line: LyricLine): LyricLine {
+  const startTime = Math.max(0, line.startTime);
+  return { ...line, startTime, endTime: Math.max(startTime + 0.1, line.endTime) };
+}
+
+function sortLines(lines: LyricLine[]): LyricLine[] {
+  return [...lines].sort((a, b) => a.startTime - b.startTime || a.id - b.id);
+}
 
 export const selectSelectedClip = (state: EditorState) =>
   state.project.clips.find((clip) => clip.id === state.selectedClipId) ?? null;

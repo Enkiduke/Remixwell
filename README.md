@@ -21,11 +21,10 @@ npm run dist     # Windows installer in release/
 | `src/render` | GPU compositor: media -> effect stack -> transition -> lyric overlay |
 | `src/effects` | Effect definitions (data + GLSL), registry |
 | `src/player` | Transport: song clock, playback loop |
-| `src/audio`, `src/mastering` | Audio engine, audio-reactive analysis, mastering DSP |
-| `src/lyrics` | LRC parser and lyric renderer |
+| `src/audio`, `src/mastering` | Audio engine, audio-reactive analysis, mastering DSP and controller |
+| `src/lyrics` | LRC parser, lyric renderer, default style and one-click looks |
 | `src/ui` | React + Fluent UI v9 interface |
 | `electron` | Desktop shell |
-| `port` | Old UI pieces (lyric editor, mastering panel) waiting to be restyled and wired in |
 
 The previous app lives in `../Remixwell_Old` for reference.
 
@@ -33,6 +32,8 @@ The previous app lives in `../Remixwell_Old` for reference.
 
 Done: layout, media import (image/video/audio), magnetic video track (add, reorder, trim, split, delete, undo),
 per-clip effect stacks with live library thumbnails, framing + Ken Burns motion, 14 transitions, song track with
-waveform, playback.
+waveform, playback. Lyrics: paste/import LRC or text, editable line list, tap-to-sync, lyric track with draggable
+timing, 8 one-click looks + full style controls, 16 built-in Google fonts. Mastering: presets, loudness targets,
+A/B with level match, fine-tune EQ/processing, mastered WAV download. Audio-reactive effects follow the audible mix.
 
-Next: lyric editor + lyric track, mastering panel, audio-reactive wiring, save/open projects, ffmpeg MP4 export.
+Next: save/open projects, ffmpeg MP4 export, clip audio, keyboard shortcut help.
