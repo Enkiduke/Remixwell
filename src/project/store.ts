@@ -33,6 +33,10 @@ const HISTORY_LIMIT = 100;
 
 interface EditorState {
   project: Project;
+  /** Where the project was last saved or opened from (desktop app). */
+  projectPath: string | null;
+  /** The project as last saved; anything else means there are unsaved changes. */
+  savedProject: Project;
   past: Project[];
   future: Project[];
   selectedClipId: string | null;
@@ -42,6 +46,9 @@ interface EditorState {
   zoom: number;
 
   setPanel(panel: PanelId): void;
+  loadProject(project: Project, path: string | null): void;
+  newProject(): void;
+  markSaved(path: string | null): void;
   setPanelOpen(open: boolean): void;
   selectClip(id: string | null): void;
   setZoom(zoom: number): void;
@@ -112,8 +119,11 @@ export const useEditor = create<EditorState>((set, get) => {
   const mapClip = (id: string, fn: (clip: VideoClip, project: Project) => VideoClip, mergeKey?: string) =>
     commit((project) => ({ ...project, clips: project.clips.map((clip) => (clip.id === id ? fn(clip, project) : clip)) }), mergeKey);
 
+  const initial = emptyProject();
   return {
-    project: emptyProject(),
+    project: initial,
+    projectPath: null,
+    savedProject: initial,
     past: [],
     future: [],
     selectedClipId: null,
@@ -122,6 +132,9 @@ export const useEditor = create<EditorState>((set, get) => {
     zoom: 40,
 
     setPanel: (panel) => set({ panel, panelOpen: true }),
+    loadProject: (project, path) => set({ project, savedProject: project, projectPath: path, past: [], future: [], selectedClipId: null }),
+    newProject: () => { const project = emptyProject(); set({ project, savedProject: project, projectPath: null, past: [], future: [], selectedClipId: null }); },
+    markSaved: (path) => set((s) => ({ savedProject: s.project, projectPath: path ?? s.projectPath })),
     setPanelOpen: (panelOpen) => set({ panelOpen }),
     selectClip: (id) => set({ selectedClipId: id }),
     setZoom: (zoom) => set({ zoom: Math.max(4, Math.min(400, zoom)) }),
@@ -135,7 +148,7 @@ export const useEditor = create<EditorState>((set, get) => {
       if (future.length === 0) return;
       set({ project: future[0], past: [...past, project], future: future.slice(1) });
     },
-    rename: (name) => commit((p) => ({ ...p, name })),
+    rename: (name) => commit((p) => ({ ...p, name }), 'rename'),
     setResolution: (width, height) => commit((p) => ({ ...p, settings: { ...p.settings, width, height } })),
 
     addAssets: (assets) => commit((p) => ({ ...p, assets: [...p.assets, ...assets] })),
@@ -292,6 +305,8 @@ function normalizeLine(line: LyricLine): LyricLine {
 function sortLines(lines: LyricLine[]): LyricLine[] {
   return [...lines].sort((a, b) => a.startTime - b.startTime || a.id - b.id);
 }
+
+export const selectDirty = (state: EditorState) => state.project !== state.savedProject;
 
 export const selectSelectedClip = (state: EditorState) =>
   state.project.clips.find((clip) => clip.id === state.selectedClipId) ?? null;

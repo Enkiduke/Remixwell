@@ -62,6 +62,15 @@ class Player {
     if (buffer) void this.analyze(buffer);
   }
 
+  /** Features for any buffer (e.g. the export mix), computed once and cached, without changing what is audible. */
+  async featuresFor(buffer: AudioBuffer): Promise<AudioFeatureSet> {
+    const cached = this.featureCache.get(buffer);
+    if (cached) return cached;
+    const features = await analyzeAudioBuffer(buffer, 60);
+    this.featureCache.set(buffer, features);
+    return features;
+  }
+
   /** Recomputes the audio-reactive features for `buffer` (e.g. after mastering) off the main thread. */
   async analyze(buffer: AudioBuffer) {
     this.analysis?.abort();

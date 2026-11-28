@@ -268,6 +268,15 @@ export class GpuPipeline {
     });
   }
 
+  /** Reads the canvas just drawn by `output` as RGBA bytes (rows bottom-up). Call in the same task as `output`. */
+  readFrame(into?: Uint8Array): Uint8Array {
+    const { gl } = this.gpu;
+    const out = into && into.length === this.widthValue * this.heightValue * 4 ? into : new Uint8Array(this.widthValue * this.heightValue * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, this.widthValue, this.heightValue, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return out;
+  }
+
   dispose() {
     this.gpu.dispose();
   }

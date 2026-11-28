@@ -14,6 +14,14 @@ export interface FrameExtras {
 const FROZEN_EPSILON = 1 / 60;
 const DRIFT_TOLERANCE = 0.2;
 
+function once(target: EventTarget, event: string, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); target.removeEventListener(event, done); resolve(); };
+    const timer = setTimeout(done, timeoutMs);
+    target.addEventListener(event, done);
+  });
+}
+
 function hashSeed(text: string) {
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
@@ -68,6 +76,7 @@ export class Compositor {
     let img = this.images.get(asset.id);
     if (!img) {
       img = new Image();
+      img.crossOrigin = 'anonymous';
       img.decoding = 'async';
       img.onload = () => this.onMediaReady?.();
       img.src = asset.url;
@@ -81,6 +90,7 @@ export class Compositor {
     if (!video || video.dataset.asset !== asset.id) {
       video?.pause();
       video = document.createElement('video');
+      video.crossOrigin = 'anonymous';
       video.muted = true;
       video.playsInline = true;
       video.preload = 'auto';
@@ -105,6 +115,46 @@ export class Compositor {
     }
   }
 
+  /** Source time for a video clip at `clipTime`; outside the clip (in a transition) it holds the edge frame. */
+  private videoTarget(placed: PlacedClip, asset: MediaAsset, clipTime: number) {
+    const { clip } = placed;
+    const end = Math.min(asset.duration, clip.inPoint + clip.duration) - FROZEN_EPSILON;
+    const raw = clip.inPoint + clipTime;
+    const target = Math.max(clip.inPoint, Math.min(end, raw));
+    return { target, frozen: raw !== target };
+  }
+
+  /**
+   * For export: waits until every picture the frame at `time` needs is decoded and every video sits on the exact
+   * frame, so a following `render(time, false)` is frame-accurate.
+   */
+  async prepare(time: number): Promise<void> {
+    const layers = layersAt(this.placed, time);
+    const parts: Array<[PlacedClip, number]> = layers.kind === 'single' ? [[layers.clip, layers.clipTime]]
+      : layers.kind === 'transition' ? [[layers.from, layers.fromTime], [layers.to, layers.toTime]] : [];
+    await Promise.all(parts.map(async ([placed, clipTime]) => {
+      const asset = this.asset(placed.clip.assetId);
+      if (asset?.kind === 'image') {
+        this.image(asset);
+        const img = this.images.get(asset.id)!;
+        if (!img.complete || img.naturalWidth === 0) await img.decode().catch(() => undefined);
+      } else if (asset?.kind === 'video') {
+        const video = this.video(placed.clip.id, asset);
+        if (!video.paused) video.pause();
+        if (video.readyState < 1) await once(video, 'loadedmetadata', 10000);
+        // A hair past the frame's start so float rounding never lands on the previous frame.
+        const { target } = this.videoTarget(placed, asset, clipTime);
+        const want = Math.min(target + 1e-3, Math.max(0, video.duration - 1e-3));
+        if (Math.abs(video.currentTime - want) > 1e-4 || video.readyState < 2) {
+          const seeked = once(video, 'seeked', 10000);
+          video.currentTime = want;
+          await seeked;
+        }
+        if (video.readyState < 2) await once(video, 'canplay', 10000);
+      }
+    }));
+  }
+
   private clipInput(placed: PlacedClip, clipTime: number, playing: boolean, extras: FrameExtras, time: number): ClipRender {
     const { clip } = placed;
     const asset = this.asset(clip.assetId);
@@ -113,10 +163,8 @@ export class Compositor {
     if (asset?.kind === 'image') media = this.image(asset);
     else if (asset?.kind === 'video') {
       const video = this.video(clip.id, asset);
-      const end = Math.min(asset.duration, clip.inPoint + clip.duration) - FROZEN_EPSILON;
-      const raw = clip.inPoint + clipTime;
-      const target = Math.max(clip.inPoint, Math.min(end, raw));
-      this.syncVideo(video, target, raw !== target, playing);
+      const { target, frozen } = this.videoTarget(placed, asset, clipTime);
+      this.syncVideo(video, target, frozen, playing);
       if (video.readyState >= 2) { media = video; stamp = video.currentTime; }
     }
     return {

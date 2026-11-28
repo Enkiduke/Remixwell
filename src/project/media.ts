@@ -1,3 +1,4 @@
+import { desktop, mediaUrl } from '../platform/desktop';
 import { newId } from './store';
 import type { MediaAsset, MediaKind } from './types';
 
@@ -30,6 +31,7 @@ function thumbnailOf(source: CanvasImageSource, width: number, height: number): 
 function probeImage(url: string): Promise<{ width: number; height: number; thumbnail: string }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight, thumbnail: thumbnailOf(img, img.naturalWidth, img.naturalHeight) });
     img.onerror = () => reject(new Error('Could not read image'));
     img.src = url;
@@ -39,6 +41,7 @@ function probeImage(url: string): Promise<{ width: number; height: number; thumb
 function probeVideo(url: string): Promise<{ width: number; height: number; duration: number; thumbnail: string }> {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
+    video.crossOrigin = 'anonymous';
     video.muted = true;
     video.preload = 'auto';
     let probingLength = false;
@@ -76,22 +79,24 @@ export async function importFiles(files: File[]): Promise<{ assets: MediaAsset[]
   for (const file of files) {
     const kind = kindOf(file);
     if (!kind) { errors.push(`${file.name}: not an image, video or audio file`); continue; }
-    const url = URL.createObjectURL(file);
+    // In the desktop app the file is streamed from disk by path (and survives save/reopen); in a browser, an object URL.
+    const path = desktop?.pathForFile(file) ?? undefined;
+    const url = path ? mediaUrl(path) : URL.createObjectURL(file);
     try {
       const id = newId(kind);
       if (kind === 'image') {
         const info = await probeImage(url);
-        assets.push({ id, name: file.name, kind, url, duration: 0, ...info });
+        assets.push({ id, name: file.name, kind, url, path, duration: 0, ...info });
       } else if (kind === 'video') {
         const info = await probeVideo(url);
-        assets.push({ id, name: file.name, kind, url, ...info });
+        assets.push({ id, name: file.name, kind, url, path, ...info });
       } else {
         const info = await probeAudio(url);
-        assets.push({ id, name: file.name, kind, url, width: 0, height: 0, ...info });
+        assets.push({ id, name: file.name, kind, url, path, width: 0, height: 0, ...info });
       }
       assetFiles.set(id, file);
     } catch (error) {
-      URL.revokeObjectURL(url);
+      if (!path) URL.revokeObjectURL(url);
       errors.push(`${file.name}: ${(error as Error).message}`);
     }
   }

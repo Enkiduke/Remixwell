@@ -95,6 +95,7 @@ function MediaItem({ asset }: { asset: MediaAsset }) {
       <div className={`media-thumb${asset.kind === 'audio' ? ' audio' : ''}`}>
         {asset.kind === 'audio' ? <MusicNote224Filled fontSize={32} /> : <img src={asset.thumbnail} alt="" draggable={false} />}
         {asset.kind !== 'image' && <span className="badge">{formatTime(asset.duration)}</span>}
+        {asset.missing && <span className="badge" style={{ left: 'auto', right: 4, top: 4, bottom: 'auto', background: 'var(--danger)' }}>Missing</span>}
         {isSong && <span className="badge" style={{ left: 'auto', right: 4, background: 'var(--accent)' }}>On timeline</span>}
         <button className="add" title="Add to timeline" onClick={() => addToTimeline(asset.id)}><Add24Regular fontSize={16} /></button>
       </div>
@@ -112,6 +113,7 @@ function usePreviewSource() {
     const url = asset ? (asset.kind === 'image' ? asset.url : asset.thumbnail) : undefined;
     if (!asset || !url) { setSource({ key: 'sample', image: null }); return; }
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => setSource({ key: asset.id, image: img });
     img.src = url;
   }, [asset]);

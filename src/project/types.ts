@@ -10,6 +10,10 @@ export interface MediaAsset {
   name: string;
   kind: MediaKind;
   url: string;
+  /** Absolute path on disk (desktop app), so saved projects can find the file again. */
+  path?: string;
+  /** The file couldn't be found when the project was opened. */
+  missing?: boolean;
   /** Pixel size for images and video. */
   width: number;
   height: number;

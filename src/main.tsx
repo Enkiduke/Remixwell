@@ -33,4 +33,6 @@ if (import.meta.env.DEV) {
   void Promise.all([import('./project/store'), import('./player/player'), import('./ui/SidePanel')]).then(([store, p, panel]) => {
     Object.assign(window, { __rw: { useEditor: store.useEditor, player: p.player, importAndAdd: panel.importAndAdd } });
   });
+  const selfTest = (window as unknown as { remixwell?: { selfTest: string | null } }).remixwell?.selfTest;
+  if (selfTest) void import('./dev/selfTest').then((m) => setTimeout(() => void m.runSelfTest(selfTest), 1500));
 }

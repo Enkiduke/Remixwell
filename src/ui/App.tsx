@@ -12,6 +12,7 @@ import { Timeline } from './Timeline';
 import { TopBar } from './TopBar';
 import { ToastHost } from './toast';
 import { splitAtPlayhead } from './commands';
+import { cmdOpen, cmdSave } from './fileCommands';
 
 export function App() {
   const panelOpen = useEditor((s) => s.panelOpen);
@@ -52,6 +53,9 @@ export function App() {
 function useKeyboardShortcuts() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const isCtrl = event.ctrlKey || event.metaKey;
+      if (isCtrl && event.key.toLowerCase() === 's') { event.preventDefault(); void cmdSave(event.shiftKey); return; }
+      if (isCtrl && event.key.toLowerCase() === 'o') { event.preventDefault(); void cmdOpen(); return; }
       const target = event.target as HTMLElement;
       if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
       const editor = useEditor.getState();
