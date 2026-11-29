@@ -4,6 +4,7 @@ import { layersAt, placeClips } from '../project/timeline';
 import type { MediaAsset, PlacedClip, Project } from '../project/types';
 import type { AudioFeatureSet, LyricsData, LyricStyle } from '../types';
 import { desktop, mediaUrl } from '../platform/desktop';
+import { clipAudioPlan, segmentGainAt, type ClipAudioSegment } from '../audio/clipAudio';
 import { ClipDecoder } from './ClipDecoder';
 import { GpuPipeline, type ClipRender } from './gpu/GpuPipeline';
 
@@ -14,7 +15,8 @@ export interface FrameExtras {
 }
 
 const FROZEN_EPSILON = 1 / 60;
-const DRIFT_TOLERANCE = 0.2;
+/** A playing preview video further than this from the clock is re-seeked; less is eased in with the playback rate. */
+const DRIFT_TOLERANCE = 0.5;
 
 function once(target: EventTarget, event: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve) => {
@@ -53,6 +55,15 @@ export class Compositor {
   private decoded = new Map<string, VideoFrame>();
   private textureKeys = new Map<string, object>();
   private decodedLogged = new Set<string>();
+  /**
+   * Preview only: where video clips' own sound plays (Web Audio). Without it every <video> stays muted, as export
+   * wants (export mixes clip audio offline instead; see export/exportAudio.ts).
+   */
+  audioOutput: (() => { context: AudioContext; bus: AudioNode }) | null = null;
+  private clipGains = new Map<string, { gain: GainNode; source: MediaElementAudioSourceNode }>();
+  private audioPlan: ClipAudioSegment[] = [];
+  /** Timeline time and audio-clock time the clip gains were last scheduled from (null while paused). */
+  private audioSchedule: { time: number; at: number; dirty: boolean } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     const pipeline = GpuPipeline.create(canvas);
@@ -72,10 +83,12 @@ export class Compositor {
     if (project === this.project) return;
     this.project = project;
     this.placed = placeClips(project.clips);
+    this.audioPlan = clipAudioPlan(project);
+    if (this.audioSchedule) this.audioSchedule.dirty = true;
     // Drop players for clips that no longer exist.
     const ids = new Set(project.clips.map((clip) => clip.id));
     for (const [id, video] of this.videos) {
-      if (!ids.has(id)) { video.pause(); video.removeAttribute('src'); video.load(); this.videos.delete(id); }
+      if (!ids.has(id)) { video.pause(); video.removeAttribute('src'); video.load(); this.videos.delete(id); this.dropClipAudio(id); }
     }
   }
 
@@ -100,6 +113,7 @@ export class Compositor {
     let video = this.videos.get(clipId);
     if (!video || video.dataset.asset !== asset.id) {
       video?.pause();
+      this.dropClipAudio(clipId);
       video = document.createElement('video');
       video.crossOrigin = 'anonymous';
       video.muted = true;
@@ -110,18 +124,87 @@ export class Compositor {
       video.addEventListener('loadeddata', () => this.onMediaReady?.());
       video.src = asset.url;
       this.videos.set(clipId, video);
+      const output = this.audioOutput?.();
+      if (output) {
+        // The element's sound now goes only through this gain, which render() sets from the clip's audio envelope.
+        const source = output.context.createMediaElementSource(video);
+        const gain = output.context.createGain();
+        gain.gain.value = 0;
+        source.connect(gain).connect(output.bus);
+        video.muted = false;
+        this.clipGains.set(clipId, { gain, source });
+        if (this.audioSchedule) this.audioSchedule.dirty = true;
+      }
     }
     return video;
+  }
+
+  private dropClipAudio(clipId: string) {
+    const nodes = this.clipGains.get(clipId);
+    if (!nodes) return;
+    nodes.source.disconnect();
+    nodes.gain.disconnect();
+    this.clipGains.delete(clipId);
+  }
+
+  /**
+   * Preview: each clip's gain follows its envelope, scheduled on the audio clock (so fades are sample-accurate however
+   * often frames are drawn), and is silent while paused. Rescheduled when playback starts or jumps, or the plan changes.
+   */
+  private updateClipAudio(time: number, playing: boolean) {
+    const context = this.clipGains.values().next().value?.gain.context;
+    if (!context) return;
+    const now = context.currentTime;
+    if (!playing) {
+      if (!this.audioSchedule) return;
+      this.audioSchedule = null;
+      for (const { gain } of this.clipGains.values()) { gain.gain.cancelScheduledValues(now); gain.gain.setTargetAtTime(0, now, 0.005); }
+      return;
+    }
+    const s = this.audioSchedule;
+    if (s && !s.dirty && Math.abs(s.time + (now - s.at) - time) < 0.08) return;
+    this.audioSchedule = { time, at: now, dirty: false };
+    for (const [clipId, { gain }] of this.clipGains) {
+      const segment = this.audioPlan.find((x) => x.clipId === clipId);
+      const param = gain.gain;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(segment ? segmentGainAt(segment, time) : 0, now);
+      if (!segment || time >= segment.end) continue;
+      for (const [t, value] of segment.envelope) {
+        if (t <= time) continue;
+        // The clip's sound starts with a step at its first point; between points the gain ramps.
+        if (t === segment.envelope[0][0]) param.setValueAtTime(value, now + (t - time));
+        else param.linearRampToValueAtTime(value, now + (t - time));
+      }
+      param.setValueAtTime(0, now + (segment.end - time));
+    }
   }
 
   /** Keeps a clip's <video> at the right source time: playing in step while the transport plays, seeked while paused. */
   private syncVideo(video: HTMLVideoElement, target: number, frozen: boolean, playing: boolean) {
     if (video.readyState < 1) return;
     if (playing && !frozen) {
-      if (Math.abs(video.currentTime - target) > DRIFT_TOLERANCE) video.currentTime = target;
-      if (video.paused) void video.play().catch(() => undefined);
+      // Start in step; once running, jump only for real drift and otherwise pull it in by easing the playback rate
+      // (start-up latency leaves a video a little behind, which would put its sound out of step with the song).
+      const drift = video.currentTime - target;
+      if (video.paused) {
+        if (Math.abs(drift) > 0.02) video.currentTime = target;
+        video.dataset.starting = '1';
+        void video.play().then(() => { delete video.dataset.starting; }, () => { delete video.dataset.starting; });
+      } else if (!video.dataset.starting) {
+        // (Not while starting: until it really plays its clock stands still and would read as drift.)
+        if (Math.abs(drift) > DRIFT_TOLERANCE) {
+          video.currentTime = target;
+          video.dataset.starting = '1';
+          void once(video, 'seeked', 2000).then(() => { delete video.dataset.starting; });
+        } else {
+          const rate = Math.abs(drift) > 0.015 ? 1 - Math.max(-0.08, Math.min(0.08, drift)) : 1;
+          if (Math.abs(video.playbackRate - rate) > 0.005) video.playbackRate = rate;
+        }
+      }
     } else {
       if (!video.paused) video.pause();
+      if (video.playbackRate !== 1) video.playbackRate = 1;
       if (Math.abs(video.currentTime - target) > 1 / 240 && !video.seeking) video.currentTime = target;
     }
   }
@@ -282,6 +365,7 @@ export class Compositor {
       source = 'transition';
     }
     for (const [id, video] of this.videos) if (!active.has(id) && !video.paused) video.pause();
+    if (this.clipGains.size > 0) this.updateClipAudio(time, playing);
 
     let overlay: HTMLCanvasElement | null = null;
     if (extras.lyrics && extras.lyrics.lines.length > 0 && extras.lyricStyle) {
@@ -294,6 +378,7 @@ export class Compositor {
 
   pauseAll() {
     for (const video of this.videos.values()) video.pause();
+    this.updateClipAudio(0, false);
   }
 
   dispose() {
@@ -301,6 +386,7 @@ export class Compositor {
     this.decoders.clear();
     this.decoded.clear();
     this.pauseAll();
+    for (const id of [...this.clipGains.keys()]) this.dropClipAudio(id);
     this.videos.clear();
     this.pipeline.dispose();
   }

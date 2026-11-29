@@ -18,6 +18,17 @@ const EQ_PRESETS = Object.keys(MASTERING_EQ_PRESET_LABELS) as MasteringEqPreset[
 const db = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
 const lufs = (v: number | null) => (v === null ? '–' : `${v.toFixed(1)}`);
 
+/** Song vs clip audio, shared by the Audio panel and a clip's settings. */
+export function BalanceSlider() {
+  const balance = useEditor((s) => s.project.audioBalance);
+  const setAudioBalance = useEditor((s) => s.setAudioBalance);
+  const label = (v: number) => (Math.abs(v) < 0.005 ? 'Both full' : v < 0 ? `Clip audio ${Math.round((1 + v) * 100)}%` : `Song ${Math.round((1 - v) * 100)}%`);
+  return (
+    <Slider label="Song ◂ balance ▸ clip audio" value={balance} min={-1} max={1} step={0.01} reset={0} format={label}
+      help="Left turns clip audio down, right turns the song down. Double-click for both at full level." onChange={setAudioBalance} />
+  );
+}
+
 export function AudioPanel() {
   const song = useEditor((s) => s.project.assets.find((a) => a.id === s.project.audio?.assetId));
   const songs = useEditor(useShallow((s) => s.project.assets.filter((a) => a.kind === 'audio')));
@@ -91,6 +102,7 @@ export function AudioPanel() {
         </Button>
       )}
       <p className="hint">The video export uses the mastered audio once a master is ready.</p>
+      <BalanceSlider />
 
       <button className={`acc-head${advanced ? ' open' : ''}`} onClick={() => setAdvanced(!advanced)}>Fine tune<span>{advanced ? '−' : '+'}</span></button>
       {advanced && (

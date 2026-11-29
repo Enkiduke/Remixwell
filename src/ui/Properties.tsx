@@ -7,7 +7,9 @@ import { selectSelectedClip, useEditor } from '../project/store';
 import { formatTime } from '../project/timeline';
 import { TRANSITIONS } from '../project/transitions';
 import type { ClipTransform, MotionPreset, VideoClip } from '../project/types';
-import { Slider } from './controls';
+import { DEFAULT_CLIP_VOLUME, MAX_CLIP_VOLUME } from '../audio/clipAudio';
+import { BalanceSlider } from './AudioPanel';
+import { Slider, Toggle } from './controls';
 
 type TabId = 'effects' | 'adjust' | 'clip';
 
@@ -180,6 +182,23 @@ function Framing({ clip }: { clip: VideoClip }) {
 
 // ------------------------------------------------------------------------------------------------ clip
 
+function ClipAudio({ clip }: { clip: VideoClip }) {
+  const { updateClip } = useEditor.getState();
+  const volume = clip.volume ?? DEFAULT_CLIP_VOLUME;
+  return (
+    <>
+      <div className="section-title">Clip audio</div>
+      <Toggle label="Mute this clip" value={!!clip.muted} onChange={(muted) => updateClip(clip.id, { muted })} />
+      {!clip.muted && (
+        <Slider label="Volume" value={volume} min={0} max={MAX_CLIP_VOLUME} step={0.01} reset={DEFAULT_CLIP_VOLUME}
+          format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateClip(clip.id, { volume: v })} />
+      )}
+      <BalanceSlider />
+      <p className="hint">The clip's sound follows its trim and fades across transitions.</p>
+    </>
+  );
+}
+
 function ClipSettings({ clip }: { clip: VideoClip }) {
   const asset = useEditor((s) => s.project.assets.find((a) => a.id === clip.assetId));
   const index = useEditor((s) => s.project.clips.findIndex((c) => c.id === clip.id));
@@ -191,6 +210,7 @@ function ClipSettings({ clip }: { clip: VideoClip }) {
       <div className="field"><span className="label">Source</span>{asset?.name ?? 'Missing media'}{isVideo && <span className="muted"> · {formatTime(asset!.duration, true)}</span>}</div>
       <Slider label="Duration" value={clip.duration} min={0.25} max={Math.max(0.25, maxLen)} step={0.05} onChange={(v) => setClipDuration(clip.id, v)} format={(v) => `${v.toFixed(2)}s`} />
       {isVideo && <p className="hint">Trimmed from {formatTime(clip.inPoint, true)}. Drag the clip's edges on the timeline to trim.</p>}
+      {isVideo && <ClipAudio clip={clip} />}
       {index > 0 && (
         <>
           <div className="section-title">Transition in</div>

@@ -32,6 +32,7 @@ export function Preview() {
       return;
     }
     compositorRef.current = compositor;
+    compositor.audioOutput = () => player.audio.clipOutput();
     compositor.setProject(useEditor.getState().project);
     player.attach(compositor, () => {
       const { lyrics, lyricStyle } = useEditor.getState().project;

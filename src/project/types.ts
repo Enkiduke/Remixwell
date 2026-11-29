@@ -61,6 +61,10 @@ export interface VideoClip {
   effects: EffectInstance[];
   /** Transition into this clip from the one before it. Ignored on the first clip. */
   transitionIn?: Transition;
+  /** Video clips: level of the clip's own sound, 0..2 (1 = as recorded). Absent means 1. */
+  volume?: number;
+  /** Video clips: the clip's own sound is off. */
+  muted?: boolean;
 }
 
 export interface AudioTrack {
@@ -89,6 +93,8 @@ export interface Project {
   lyricStyle: LyricStyle;
   /** Fonts the user added beyond the built-in list. */
   fonts: ImportedGoogleFont[];
+  /** Song vs clip audio: -1 song only, 0 both at full level, 1 clip audio only (see audio/clipAudio.ts). */
+  audioBalance: number;
 }
 
 /** A clip with its resolved position on the timeline. */

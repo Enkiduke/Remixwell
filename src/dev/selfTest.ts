@@ -75,8 +75,12 @@ export interface SelfTestOptions {
   quality?: ExportQuality;
   /** Force the old <video>-seeking path, for comparison. */
   seek?: boolean;
+  /** Song vs clip audio (-1 song only … 1 clip audio only). */
+  audioBalance?: number;
   /** Also cancel a second export part-way (its file must be gone) and reopen the saved project (all media relinked). */
   checks?: boolean;
+  /** With `media.files`: second clip at 50% volume, third trimmed 1.5 s at the start, fourth split at 2 s (clip audio check). */
+  edits?: boolean;
 }
 
 async function importPaths(paths: string[]): Promise<MediaAsset[]> {
@@ -106,6 +110,12 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
       for (const a of assets) if (a.kind !== 'audio') s.addToTimeline(a.id);
       const song = assets.find((a) => a.kind === 'audio');
       if (song) s.addToTimeline(song.id);
+      if (options.edits) {
+        const cs = useEditor.getState().project.clips;
+        if (cs[1]) s.updateClip(cs[1].id, { volume: 0.5 });
+        if (cs[2]) s.trimClipStart(cs[2].id, 1.5);
+        if (cs[3]) s.splitClip(cs[3].id, 2);
+      }
     } else if (options.media) {
       // Repeatable run: photo, a real H.264 clip, a WebM clip, photo again.
       const { photo, clip, webm, song } = options.media;
@@ -126,11 +136,12 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
       { id: 1, startTime: 2.8, endTime: 5.5, text: 'Missing you out loud' },
       { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },
     ] });
+    if (options.audioBalance !== undefined) s.setAudioBalance(options.audioBalance);
     log(`project: ${clips.length} clips, ${clips.map((c) => c.duration.toFixed(2)).join('+')}s`);
     let at = 0;
     for (const c of clips) {
       const a = useEditor.getState().project.assets.find((x) => x.id === c.assetId)!;
-      log(`clip ${a.name} at ${at.toFixed(3)}s, in ${c.inPoint.toFixed(3)}s, length ${c.duration.toFixed(3)}s, transition ${c.transitionIn?.type ?? 'none'} ${c.transitionIn?.duration ?? 0}s`);
+      log(`clip ${a.name} at ${at.toFixed(3)}s, in ${c.inPoint.toFixed(3)}s, length ${c.duration.toFixed(3)}s, volume ${c.volume ?? 1}, transition ${c.transitionIn?.type ?? 'none'} ${c.transitionIn?.duration ?? 0}s`);
       at += c.duration;
     }
 

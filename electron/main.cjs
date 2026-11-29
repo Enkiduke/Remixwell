@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { probe, ExportJob, remuxForDecode, cleanupRemuxed } = require('./exporter.cjs');
+const { probe, ExportJob, remuxForDecode, extractAudio, cleanupRemuxed } = require('./exporter.cjs');
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL;
 
@@ -82,6 +82,7 @@ function registerIpc() {
 
   ipcMain.handle('export:cancel', async () => { const current = job; job = null; await current?.cancel(); });
   ipcMain.handle('export:remux', (_event, filePath) => remuxForDecode(process.resourcesPath, filePath));
+  ipcMain.handle('export:extractAudio', (_event, filePath, sampleRate) => extractAudio(process.resourcesPath, filePath, sampleRate));
 
   ipcMain.handle('shell:reveal', (_event, filePath) => shell.showItemInFolder(filePath));
   ipcMain.handle('shell:open', (_event, filePath) => shell.openPath(filePath));

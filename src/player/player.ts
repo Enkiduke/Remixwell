@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { AudioEngine } from '../audio/AudioEngine';
+import { mixGains } from '../audio/clipAudio';
 import { analyzeAudioBuffer } from '../audio/analysisClient';
 import type { AudioFeatureSet } from '../types';
 import { PlaybackClock } from '../audio/PlaybackClock';
@@ -111,6 +112,7 @@ class Player {
     if (duration <= 0) return;
     if (this.pausedAt >= duration - 0.01) this.pausedAt = 0;
     this.playing = true;
+    this.audio.resume();
     if (this.hasAudio && this.pausedAt < this.audio.duration) {
       this.audio.seek(this.pausedAt);
       this.audioDriven = this.audio.play();
@@ -191,6 +193,14 @@ class Player {
 }
 
 export const player = new Player();
+
+// Song vs clip audio balance (and the song's own level) follow the project.
+const applyMix = (project: ReturnType<typeof useEditor.getState>['project']) => {
+  const gains = mixGains(project.audioBalance);
+  player.audio.setMix(gains.song * (project.audio?.volume ?? 1), gains.clips);
+};
+applyMix(useEditor.getState().project);
+useEditor.subscribe((state, previous) => { if (state.project !== previous.project) applyMix(state.project); });
 
 export function usePlaying() {
   return useSyncExternalStore(player.subscribe, () => player.isPlaying);

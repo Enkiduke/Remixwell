@@ -7,6 +7,10 @@
 export class AudioEngine {
   private audioContext: AudioContext | null = null;
   private gainNode: GainNode | null = null;
+  /** Video clips' own sound (see Compositor); mixed beside the song, after the song's preview gain. */
+  private clipBus: GainNode | null = null;
+  private songMix = 1;
+  private clipMix = 1;
   private originalBuffer: AudioBuffer | null = null;
   private previewBuffer: AudioBuffer | null = null;
   private sourceNode: AudioBufferSourceNode | null = null;
@@ -98,6 +102,25 @@ export class AudioEngine {
     if (wasPlaying) this.play();
   }
 
+  /** Song vs clip audio levels (see mixGains). */
+  setMix(song: number, clips: number) {
+    if (song === this.songMix && clips === this.clipMix) return;
+    this.songMix = song;
+    this.clipMix = clips;
+    this.applyGain();
+  }
+
+  /** The context and bus that clip audio plays into (created on first use). */
+  clipOutput(): { context: AudioContext; bus: AudioNode } {
+    const context = this.ensureContext();
+    return { context, bus: this.clipBus! };
+  }
+
+  /** Lets audio start after a user gesture even when no song is playing (clip audio alone). */
+  resume() {
+    if (this.audioContext?.state === 'suspended') void this.audioContext.resume();
+  }
+
   setPreviewGainDb(db: number) {
     this.previewGain = Math.pow(10, Math.max(-18, Math.min(18, db)) / 20);
     this.applyGain();
@@ -125,6 +148,7 @@ export class AudioEngine {
     void this.audioContext?.close();
     this.audioContext = null;
     this.gainNode = null;
+    this.clipBus = null;
   }
 
   private get activeBuffer() { return this.previewBuffer ?? this.originalBuffer; }
@@ -133,8 +157,11 @@ export class AudioEngine {
     if (!this.audioContext) {
       this.audioContext = new AudioContext();
       this.gainNode = this.audioContext.createGain();
-      this.gainNode.gain.value = this.masterVolume * this.previewGain;
+      this.gainNode.gain.value = this.masterVolume * this.previewGain * this.songMix;
       this.gainNode.connect(this.audioContext.destination);
+      this.clipBus = this.audioContext.createGain();
+      this.clipBus.gain.value = this.masterVolume * this.clipMix;
+      this.clipBus.connect(this.audioContext.destination);
     }
     return this.audioContext;
   }
@@ -142,7 +169,8 @@ export class AudioEngine {
   private applyGain() {
     if (!this.audioContext || !this.gainNode) return;
     // Ramp over a few milliseconds so dragging the volume slider doesn't click.
-    this.gainNode.gain.setTargetAtTime(this.masterVolume * this.previewGain, this.audioContext.currentTime, 0.01);
+    this.gainNode.gain.setTargetAtTime(this.masterVolume * this.previewGain * this.songMix, this.audioContext.currentTime, 0.01);
+    this.clipBus?.gain.setTargetAtTime(this.masterVolume * this.clipMix, this.audioContext.currentTime, 0.01);
   }
 
   private detachSource() {

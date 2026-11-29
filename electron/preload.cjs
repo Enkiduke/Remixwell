@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('remixwell', {
     finish: () => ipcRenderer.invoke('export:finish'),
     cancel: () => ipcRenderer.invoke('export:cancel'),
     remux: (filePath) => ipcRenderer.invoke('export:remux', filePath),
+    extractAudio: (filePath, sampleRate) => ipcRenderer.invoke('export:extractAudio', filePath, sampleRate),
   },
   project: {
     save: (args) => ipcRenderer.invoke('project:save', args),

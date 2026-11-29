@@ -27,8 +27,9 @@ For repeatable runs (e.g. to compare exports frame by frame), `REMIXWELL_SELFTES
 `{"media":{"photo":"…","clip":"….mp4","webm":"….webm","song":"….wav"},"res":"1080","fps":60,"encoder":"x264","quality":"best","seek":false}`
 (`seek: true` forces the old `<video>`-seeking decode path). The console prints a per-stage timing line for each export.
 For your own footage, `"media":{"files":["….jpg","….mp4","….mov","….wav"]}` puts every photo and clip on the timeline
-in order and uses the audio file as the song. `"checks":true` also cancels a second export part-way and checks its file
-is deleted, then reopens the saved project and checks it relinks with its mastering settings.
+in order and uses the audio file as the song. More options: `"edits":true` (second clip at 50% volume, third trimmed,
+fourth split: a clip-audio check), `"audioBalance":-1..1`, and `"checks":true` (also cancels a second export part-way
+and checks its file is deleted, then reopens the saved project and checks it relinks with its mastering settings).
 The log names each clip's decode path: "decoding in order (WebCodecs)", or "seeking instead … (reason)".
 Run it against a build (`npm run build`, then leave `VITE_DEV_SERVER_URL` unset) when editing code meanwhile: the dev
 server's hot reload restarts the test.
@@ -70,7 +71,8 @@ Done: layout, media import (image/video/audio), magnetic video track (add, reord
 per-clip effect stacks with live library thumbnails, framing + Ken Burns motion, 14 transitions, song track with
 waveform, playback. Lyrics: paste/import LRC or text, editable lines, tap-to-sync, lyric track, 8 looks, full style
 controls, 16 Google fonts. Mastering: presets, loudness targets, A/B, fine tuning, mastered WAV. Audio-reactive
-effects. Export: 720p–4K, 24–60 fps, x264 / x265 / NVENC / AMF / QSV (whatever works on the PC), BT.709, AAC 320k from
+effects. Clip audio: per-clip volume and mute, song vs clip balance, fades across transitions, mixed live in the
+preview and offline (same envelope) for export. Export: 720p–4K, 24–60 fps, x264 / x265 / NVENC / AMF / QSV (whatever works on the PC), BT.709, AAC 320k from
 the mastered mix. Projects: save/open `.remixwell` (media referenced by path; missing files flagged).
 
 Next: see [ROADMAP.md](ROADMAP.md).

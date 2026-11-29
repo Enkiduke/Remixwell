@@ -1,6 +1,7 @@
 import { ensureCanvasFont } from '../fonts/googleFonts';
 import { exportAudioBuffer } from '../mastering/controller';
 import { encodeWav } from '../mastering/wav';
+import { mixForExport } from './exportAudio';
 import { player } from '../player/player';
 import { assetFiles } from '../project/media';
 import { projectDuration } from '../project/timeline';
@@ -85,9 +86,11 @@ export async function exportVideo(project: Project, settings: ExportSettings, on
     const style = project.lyricStyle;
     await ensureCanvasFont(style.typography.fontFamily, style.typography.fontWeight);
 
-    const audio = await songForExport(project);
-    const features = audio ? await player.featuresFor(audio) : undefined;
-    const audioWav = audio ? await encodeWav(audio, { bitDepth: 24 }) : undefined;
+    const song = await songForExport(project);
+    // Audio-reactive effects follow the song, as in the preview; the file gets the full mix with clip audio.
+    const features = song ? await player.featuresFor(song) : undefined;
+    const mix = await mixForExport(project, song, (message) => console.log(`[export] ${message}`));
+    const audioWav = mix ? await encodeWav(mix, { bitDepth: 24 }) : undefined;
     if (signal.aborted) return null;
 
     // 10-bit encoders get a 10-bit frame straight from the float pipeline; the rest get 8-bit. Both dithered.

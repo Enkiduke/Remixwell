@@ -26,6 +26,7 @@ export function emptyProject(): Project {
     lyrics: null,
     lyricStyle: DEFAULT_LYRIC_STYLE,
     fonts: [],
+    audioBalance: 0,
   };
 }
 
@@ -90,6 +91,7 @@ interface EditorState {
 
   setAudio(assetId: string | null): void;
   setAudioVolume(volume: number): void;
+  setAudioBalance(balance: number): void;
 }
 
 const assetOf = (project: Project, id: string) => project.assets.find((asset) => asset.id === id);
@@ -294,6 +296,7 @@ export const useEditor = create<EditorState>((set, get) => {
 
     setAudio: (assetId) => commit((p) => ({ ...p, audio: assetId ? { assetId, offset: 0, volume: 1 } : null })),
     setAudioVolume: (volume) => commit((p) => (p.audio ? { ...p, audio: { ...p.audio, volume } } : p)),
+    setAudioBalance: (balance) => commit((p) => ({ ...p, audioBalance: Math.max(-1, Math.min(1, balance)) }), 'audioBalance'),
   };
 });
 

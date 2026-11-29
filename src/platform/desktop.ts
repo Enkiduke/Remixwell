@@ -30,6 +30,8 @@ interface DesktopBridge {
     cancel(): Promise<void>;
     /** MP4 copy (stream copy, no re-encode) of a clip in another container, for WebCodecs decoding. */
     remux(path: string): Promise<string | null>;
+    /** A clip's sound as a temporary stereo float WAV at `sampleRate`; null when it has none. */
+    extractAudio(path: string, sampleRate: number): Promise<string | null>;
   };
   project: {
     save(args: { json: string; filePath?: string | null; name: string }): Promise<string | null>;

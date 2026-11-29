@@ -69,12 +69,21 @@ Everything above was tested with generated media. These checks may turn up bugs 
 
 ## P1: core gaps
 
-1. **Clip audio.** Sound from video clips is currently muted everywhere.
+1. [x] **Clip audio.** Sound from video clips is currently muted everywhere.
    - Per-clip volume and mute, and a "song vs clip audio" balance.
    - Clip audio follows trims and splits, and fades across transitions.
    - Preview mixes it live. Export renders the mix offline (OfflineAudioContext), then masters it or mixes it with the
      mastered song, and writes the WAV that ffmpeg already takes.
    - Done when an exported clip's sound lines up with its picture and the levels match the preview.
+   - Done 2026-11-28. One envelope (`src/audio/clipAudio.ts`) drives both mixes: the preview schedules it on the
+     AudioContext clock (each clip's `<video>` goes through a gain node), and export renders it offline with clip
+     sound decoded by ffmpeg, mixed beside the mastered song (the master itself is unchanged). Each clip has sound only
+     inside its own span, so a transition fades the outgoing clip to half level at the cut and the incoming clip up from
+     half. Checked on your clips (self-test `"edits":true`): all 5 segments (50% volume, trimmed, both halves of a split)
+     land at 0.00 ms lag, level within 0.2%; the fade follows the envelope; the picture's best-matching source frame is
+     the expected one (47.5 dB vs 42–45 dB for neighbours). Preview: the gain nodes follow the same envelope while
+     playing. A clip started from pause begins ~0.25 s behind and is eased in by playback rate within ~3 s. Not
+     measured: the preview's actual speaker output.
 2. **Rotated phone clips.** Clips with a rotation matrix in `tkhd` play correctly in the preview because `<video>`
    handles it, but export falls back to slow seeking.
    - Read the matrix in `ClipDecoder` and apply the rotation in the media shader or at texture upload.

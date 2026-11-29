@@ -170,8 +170,29 @@ async function remuxForDecode(resourcesPath, inputPath) {
   return remuxed.get(key);
 }
 
+/**
+ * Decodes a clip's sound to a temporary 32-bit float WAV at `sampleRate` (stereo), for the export's offline mix.
+ * ffmpeg handles every container and codec the clips may use (and AAC priming / edit lists) the way players do.
+ * Resolves to the WAV's path, or null when the file has no audio.
+ */
+async function extractAudio(resourcesPath, inputPath, sampleRate) {
+  const { ffmpeg } = await probe(resourcesPath);
+  if (!ffmpeg) return null;
+  let stat;
+  try { stat = fs.statSync(inputPath); } catch { return null; }
+  const key = `audio|${inputPath}|${stat.mtimeMs}|${stat.size}|${sampleRate}`;
+  if (!remuxed.has(key)) {
+    remuxDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'remixwell-decode-'));
+    const out = path.join(remuxDir, `${remuxed.size}.wav`);
+    remuxed.set(key, run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-map', '0:a:0', '-vn',
+      '-ac', '2', '-ar', String(sampleRate), '-c:a', 'pcm_f32le', '-f', 'wav', out],
+      { timeout: 300000, windowsHide: true }).then(() => out, () => null));
+  }
+  return remuxed.get(key);
+}
+
 function cleanupRemuxed() {
   if (remuxDir) try { fs.rmSync(remuxDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
-module.exports = { probe, ExportJob, remuxForDecode, cleanupRemuxed };
+module.exports = { probe, ExportJob, remuxForDecode, extractAudio, cleanupRemuxed };
