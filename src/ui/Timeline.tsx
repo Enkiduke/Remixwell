@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Tooltip } from '@fluentui/react-components';
 import { ArrowFit24Regular, Cut24Regular, Delete24Regular, ZoomIn24Regular, ZoomOut24Regular, ImageMultiple24Regular, MusicNote224Regular, TextT24Regular, SlideTransition24Regular, Add24Regular } from '@fluentui/react-icons';
 import { player, usePlayhead, usePlaying } from '../player/player';
@@ -11,8 +11,7 @@ import { DND, transitionLabel } from '../project/transitions';
 import type { MediaAsset, PlacedClip, Transition } from '../project/types';
 import { splitAtPlayhead } from './commands';
 import { importAndAdd } from './SidePanel';
-
-const LEFT_PAD = 16;
+import { TIMELINE_ORIGIN, clientToContentX, scrollToKeep, timeToX as scaleX, xToTime as scaleT } from './timelineScale';
 
 type Drag =
   | { kind: 'move'; clipId: string; startX: number; dx: number; dropIndex: number | null }
@@ -30,13 +29,13 @@ export function Timeline() {
 
   const placed = useMemo(() => placeClips(project.clips), [project.clips]);
   const duration = projectDuration(project);
-  const contentWidth = Math.max(duration + 30, 60) * zoom + LEFT_PAD;
-  const timeToX = (t: number) => LEFT_PAD + t * zoom;
+  const contentWidth = scaleX(Math.max(duration + 30, 60), zoom);
+  const timeToX = (t: number) => scaleX(t, zoom);
 
+  /** Timeline time under a pointer's clientX. */
   const xToTime = (clientX: number) => {
     const el = scrollRef.current!;
-    const rect = el.getBoundingClientRect();
-    return Math.max(0, (clientX - rect.left + el.scrollLeft - LEFT_PAD) / zoom);
+    return scaleT(clientToContentX(clientX, el.getBoundingClientRect().left, el.scrollLeft), zoom);
   };
 
   /** Index at which something dropped at `time` lands on the magnetic track. */
@@ -47,10 +46,31 @@ export function Timeline() {
 
   const fit = () => {
     const width = scrollRef.current?.clientWidth ?? 800;
-    editor.setZoom((width - LEFT_PAD - 40) / Math.max(duration, 5));
+    zoomAnchor.current = { time: 0, viewportX: TIMELINE_ORIGIN };
+    editor.setZoom((width - TIMELINE_ORIGIN - 40) / Math.max(duration, 5));
   };
 
-  // Ctrl + wheel zooms around the pointer.
+  // Zooming keeps one time under the same spot: the pointer for Ctrl + wheel, the playhead for the buttons. Applied
+  // once the new width has rendered, so the scroll position isn't clamped to the old one.
+  const zoomAnchor = useRef<{ time: number; viewportX: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
+    if (el && anchor) el.scrollLeft = scrollToKeep(anchor.time, zoom, anchor.viewportX);
+  }, [zoom]);
+  const zoomBy = (factor: number) => {
+    const el = scrollRef.current!;
+    const { zoom: z } = useEditor.getState();
+    const t = player.time();
+    const x = scaleX(t, z) - el.scrollLeft;
+    // The playhead if it's on screen, otherwise the middle of the view.
+    zoomAnchor.current = x >= 0 && x <= el.clientWidth
+      ? { time: t, viewportX: x }
+      : { time: scaleT(el.scrollLeft + el.clientWidth / 2, z), viewportX: el.clientWidth / 2 };
+    editor.setZoom(z * factor);
+  };
+
   useEffect(() => {
     const el = scrollRef.current!;
     const onWheel = (event: WheelEvent) => {
@@ -58,10 +78,8 @@ export function Timeline() {
       event.preventDefault();
       const { zoom: z, setZoom } = useEditor.getState();
       const rect = el.getBoundingClientRect();
-      const t = (event.clientX - rect.left + el.scrollLeft - LEFT_PAD) / z;
-      const next = Math.max(4, Math.min(400, z * (event.deltaY < 0 ? 1.15 : 1 / 1.15)));
-      setZoom(next);
-      requestAnimationFrame(() => { el.scrollLeft = t * next + LEFT_PAD - (event.clientX - rect.left); });
+      zoomAnchor.current = { time: scaleT(clientToContentX(event.clientX, rect.left, el.scrollLeft), z), viewportX: event.clientX - rect.left };
+      setZoom(z * (event.deltaY < 0 ? 1.15 : 1 / 1.15));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -156,8 +174,8 @@ export function Timeline() {
           <Button appearance="subtle" icon={<Delete24Regular />} disabled={!selectedClipId} onClick={() => selectedClipId && editor.removeClip(selectedClipId)} />
         </Tooltip>
         <div className="spacer" />
-        <Tooltip content="Zoom out" relationship="label"><Button appearance="subtle" icon={<ZoomOut24Regular />} onClick={() => editor.setZoom(zoom / 1.4)} /></Tooltip>
-        <Tooltip content="Zoom in" relationship="label"><Button appearance="subtle" icon={<ZoomIn24Regular />} onClick={() => editor.setZoom(zoom * 1.4)} /></Tooltip>
+        <Tooltip content="Zoom out" relationship="label"><Button appearance="subtle" icon={<ZoomOut24Regular />} onClick={() => zoomBy(1 / 1.4)} /></Tooltip>
+        <Tooltip content="Zoom in" relationship="label"><Button appearance="subtle" icon={<ZoomIn24Regular />} onClick={() => zoomBy(1.4)} /></Tooltip>
         <Tooltip content="Zoom to fit" relationship="label"><Button appearance="subtle" icon={<ArrowFit24Regular />} onClick={fit} /></Tooltip>
       </div>
       <div className="timeline-scroll" ref={scrollRef} onPointerDown={(e) => { if (e.target === e.currentTarget) editor.selectClip(null); }}>
@@ -290,11 +308,11 @@ function Ruler({ zoom, width, onPointerDown }: { zoom: number; width: number; on
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
   const major = steps.find((s) => s * zoom >= 80) ?? 600;
   const minor = major / (major >= 10 ? 5 : 2);
-  const total = (width - LEFT_PAD) / zoom;
+  const total = scaleT(width, zoom);
   const ticks = [];
   for (let t = 0; t <= total; t += minor) {
     const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
-    const x = LEFT_PAD + t * zoom;
+    const x = scaleX(t, zoom);
     ticks.push(<div key={`t${t}`} className={`tick${isMajor ? ' major' : ''}`} style={{ left: x }} />);
     if (isMajor) ticks.push(<div key={`l${t}`} className="label" style={{ left: x }}>{formatTime(t)}</div>);
   }
@@ -406,7 +424,7 @@ function Playhead({ zoom, scrollRef }: { zoom: number; scrollRef: React.RefObjec
     let raf = 0;
     const update = () => {
       const t = player.time();
-      const x = LEFT_PAD + t * zoom;
+      const x = scaleX(t, zoom);
       if (ref.current) ref.current.style.left = `${x}px`;
       // Keep the playhead in view while playing.
       const el = scrollRef.current;

@@ -131,6 +131,26 @@ Everything above was tested with generated media. These checks may turn up bugs 
      corrupt far more; likely the hardware decoder's output path). Also found and fixed while testing: feeding the
      decoder from a promise that woke its own wait loop spun in microtasks and stalled the decoder at a clip's end.
 
+## P2: timeline comfort (confirmed, in progress)
+
+- [x] **Timeline alignment bug.** The playhead at 0:00 sat 16 px left of the "0:00" tick and the first clip, because
+  `.timeline-content` had `padding-left: 16px` on top of the code's own 16 px origin, which only in-flow tracks got.
+  - Done 2026-11-28: the padding is gone and one mapping (`src/ui/timelineScale.ts`: `timeToX`/`xToTime`, pointer to
+    content x, zoom anchoring) is used by the ruler, every track, the playhead, seams, drop markers, scrubbing, zoom and
+    auto-scroll; unit-tested. Ctrl+wheel zoom now applies its anchor after the new width renders (it used to be lost
+    in a requestAnimationFrame), and the zoom buttons keep the playhead in place. Checked in the browser with your
+    MARLOWE media by measuring `getBoundingClientRect`: at 12, 40 and 150 px/s and scrolled 300 px, the playhead at
+    0:00, the 0:00 tick and label, the first clip, the first lyric and the song all start at the same pixel, and the
+    playhead seeked to the second clip's start sits on its edge. Clicking 8 ruler labels at three zooms seeked to
+    exactly their times; Ctrl+wheel keeps the time under the pointer within 1 px. UI only, so no export check.
+- [ ] **Snapping** (playhead, cuts, clip edges, lyric line starts) for clip drags, trims, the playhead and drops; a
+  snap line; Alt drags without snapping.
+- [ ] **Copy/paste clips:** Ctrl+C / Ctrl+V at the playhead, Ctrl+D duplicates; keeps effects, framing, volume and
+  transition.
+- [ ] **Select several clips** (Ctrl/Shift+click, a box on the video track); delete, move or copy them together.
+- [ ] **Ripple-delete options:** close the gap (today's magnetic behaviour) vs. leave a gap or black hold.
+- [ ] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.
+
 ## P2: editor features (candidates: confirm with the user first)
 
 Natural next steps for a Clipchamp-style editor. The user hasn't asked for these, so confirm which ones they want before
@@ -138,8 +158,6 @@ building.
 
 - **Song placement:** set the song's start offset and trim it, with fade in/out (and matching fades in the export).
 - **Video fade from/to black** at the very start and end, in one click.
-- **Timeline comfort:** snapping to the playhead, cuts and lyric lines; ripple-delete options; copy/paste clips;
-  select several clips at once; a filmstrip of thumbnails on video clips.
 - **Clip speed:** slow motion or speed-up per clip. WebCodecs decoding makes this exact in export.
 - **Text and titles:** a title card or caption track separate from the lyrics.
 - **Autosave and crash recovery,** plus an "Open recent" list in the File menu.

@@ -166,7 +166,7 @@ input, textarea { user-select: text; }
 .timeline-toolbar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #2a2a3a; }
 .timeline-toolbar .spacer { flex: 1; }
 .timeline-scroll { flex: 1; overflow: auto; position: relative; }
-.timeline-content { position: relative; min-height: 100%; padding-left: 16px; }
+.timeline-content { position: relative; min-height: 100%; }
 .ruler { height: 26px; position: relative; cursor: pointer; }
 .ruler .tick { position: absolute; top: 14px; width: 1px; height: 6px; background: #4a4a60; }
 .ruler .tick.major { top: 10px; height: 10px; background: #6a6a82; }
@@ -176,7 +176,7 @@ input, textarea { user-select: text; }
 .track.lyrics { height: 34px; }
 .track.audio { height: 44px; }
 .track-empty {
-  position: absolute; inset: 0 16px 0 0; border: 1.5px dashed #34344a; border-radius: 6px; display: flex; align-items: center;
+  position: absolute; inset: 0 16px 0 16px; border: 1.5px dashed #34344a; border-radius: 6px; display: flex; align-items: center;
   padding-left: 12px; color: var(--text-3); font-size: 12px; gap: 6px;
 }
 .track-empty.over { border-color: var(--accent); background: var(--accent-soft); }
