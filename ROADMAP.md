@@ -1,0 +1,114 @@
+# Remixwell roadmap
+
+Hand-off notes for continuing in a new chat: where the app stands, the decisions behind it, and the planned work in
+priority order. Each item has a short "done when" so it can be picked up cold. Update this file as items land.
+
+## Context for a new session
+
+- **What it is:** a personal-use Windows app for lyric videos, styled after Microsoft Clipchamp: simple and clean.
+  Your own photos and video clips on a timeline, with effects, transitions, synced lyrics and audio mastering.
+- **Decided, don't revisit:**
+  - No generated or pre-rendered "worlds" or backgrounds, only the user's own media.
+  - Installer size doesn't matter; speed and output quality do.
+  - The old app lives in `../Remixwell_Old`. Copy code from it; never import it.
+- **Stack:** Electron 39, React 19, TypeScript, Vite 8, Fluent UI v9, zustand, vitest. Uses npm (pnpm isn't on PATH).
+  - Rendering is a WebGL2 half-float effect pipeline.
+  - Export goes through native ffmpeg.
+  - Decoding uses WebCodecs, with mp4box for MP4/MOV.
+- **Run:** `npm run app` for the desktop app, or `npm run dev` for browser-only UI work. Checks: `npm run typecheck`,
+  `npm test`, `npm run build`.
+- **End-to-end self-test:** see README. It builds a project, masters the song, exports, saves, and prints per-stage
+  export timings. With `REMIXWELL_SELFTEST_OPTS` it uses fixed media, so two exports can be compared frame by frame
+  with ffmpeg `psnr`/`ssim`/`framemd5`.
+- **Where things are:** README "Layout". Key files:
+  - `src/project/store.ts`: editor state and undo.
+  - `src/render/Compositor.ts` and `src/render/gpu/GpuPipeline.ts`: rendering.
+  - `src/export/exportVideo.ts` and `electron/exporter.cjs`: export.
+  - `src/render/ClipDecoder.ts`: WebCodecs decoding.
+  - `src/project/file.ts`: `.remixwell` project files.
+- **Gotcha:** if Vite serves a module that doesn't match the source (seen once as an import silently missing), restart
+  the dev server.
+
+## Done so far
+
+- **Editor:** Clipchamp-style layout, and import of images, video and audio.
+- **Timeline:**
+  - Magnetic video track: add, reorder, trim, split, delete.
+  - Undo/redo.
+  - Song track with a waveform, and a lyric track.
+- **Clips:** effect stacks with live thumbnails, audio-reactive effects, framing, Ken Burns motion, and 14 transitions.
+- **Lyrics:** paste or import LRC or plain text, tap-to-sync, 8 one-click looks, full style controls, 16 Google fonts.
+- **Mastering:** presets, loudness targets, A/B comparison, fine tuning, and a mastered WAV download.
+- **Export:**
+  - 720p to 4K at 24/25/30/60 fps, using x264, x265 (10-bit) or NVENC, whichever pass a test encode on the PC.
+  - BT.709 colour, AAC 320k from the mastered mix.
+  - About 5× faster than at first: a 1080p60 Best export runs at roughly 30–40 fps, limited by x264.
+- **Projects:** save and open `.remixwell` files. Media is referenced by path, and missing files are flagged.
+
+## P0: try it for real (before building more)
+
+Everything above was tested with generated media. These checks may turn up bugs that outrank everything below.
+
+- [ ] **Your own footage end to end.**
+  - Use phone clips (H.264 and HEVC, portrait, 30/60 fps), a camera MOV, and a long song.
+  - Done when they import, preview and export correctly. The export log should show "decoding in order (WebCodecs)"
+    for each clip, or a known fallback reason.
+- [ ] **Export panel by hand:** the Save dialog, Cancel partway (the partial file should be deleted), and the Play and
+  Show in folder buttons.
+- [ ] **Save, close, reopen** a project with real media: everything relinks, and the mastering settings come back.
+
+## P1: core gaps
+
+1. **Clip audio.** Sound from video clips is currently muted everywhere.
+   - Per-clip volume and mute, and a "song vs clip audio" balance.
+   - Clip audio follows trims and splits, and fades across transitions.
+   - Preview mixes it live. Export renders the mix offline (OfflineAudioContext), then masters it or mixes it with the
+     mastered song, and writes the WAV that ffmpeg already takes.
+   - Done when an exported clip's sound lines up with its picture and the levels match the preview.
+2. **Rotated phone clips.** Clips with a rotation matrix in `tkhd` play correctly in the preview because `<video>`
+   handles it, but export falls back to slow seeking.
+   - Read the matrix in `ClipDecoder` and apply the rotation in the media shader or at texture upload.
+   - Done when a portrait phone clip exports through WebCodecs with the same orientation as the preview.
+3. **Relink missing media.** Projects flag files that moved, but there's no way to fix them.
+   - Add a "Locate…" action on missing assets.
+   - Bonus: once one file is relinked, search the same folder for the other missing files.
+   - Done when a project whose media folder was moved can be fully restored from the UI.
+4. **Bundle ffmpeg.** Today export finds ffmpeg on PATH (`C:\Users\Casey\ffmpeg`, a 2020-11 build).
+   - Put a current build in `vendor/ffmpeg/ffmpeg.exe` so `npm run dist` ships it, then re-check the encoder probe
+     with it. A newer build may also bring AV1 NVENC (not on RTX 20xx) and faster x264/x265.
+   - Done when the installed app exports on a PC without ffmpeg on PATH.
+5. **Timeline waveform shows the mastered audio** once a master is ready, with a toggle back to the original.
+6. **Files over 2 GB.** `ClipDecoder` loads the whole file into memory and gives up above 2 GB, falling back to
+   seeking. Stream the media data with HTTP range requests instead: `media://` already supports ranges.
+
+## P2: editor features (candidates: confirm with the user first)
+
+Natural next steps for a Clipchamp-style editor. The user hasn't asked for these, so confirm which ones they want before
+building.
+
+- **Song placement:** set the song's start offset and trim it, with fade in/out (and matching fades in the export).
+- **Video fade from/to black** at the very start and end, in one click.
+- **Timeline comfort:** snapping to the playhead, cuts and lyric lines; ripple-delete options; copy/paste clips;
+  select several clips at once; a filmstrip of thumbnails on video clips.
+- **Clip speed:** slow motion or speed-up per clip. WebCodecs decoding makes this exact in export.
+- **Text and titles:** a title card or caption track separate from the lyrics.
+- **Autosave and crash recovery,** plus an "Open recent" list in the File menu.
+- **Export presets** (e.g. YouTube 1080p60, Shorts or Reels 9:16, archive master in x265 10-bit), plus a "remember
+  my last settings" option.
+- **Smoother playback with WebCodecs:** reuse `ClipDecoder` for preview playback and scrubbing, for frame-accurate,
+  stutter-free playback with many clips. Needs a seek-and-decode-ahead cache.
+
+## P3: performance and polish
+
+- **Faster frame hand-off to ffmpeg.** Sending a frame costs about 7 ms on the page's main thread, through IPC copies.
+  Use a MessagePort, or a utility process that owns ffmpeg. This only pays off for NVENC above about 60 fps; x264 is
+  the limit otherwise.
+- **VP9 upload rounding:** WebCodecs VP9 frames can differ by about one level between runs (H.264 is exact). Look at
+  converting NV12 in our own shader if exact repeatability ever matters.
+- **4K export check:** run the self-test at `res: "2160"` with x265 10-bit, and check memory use (the send queue is
+  budgeted at 96 MB).
+- **Housekeeping:**
+  - Set a Content-Security-Policy (silences Electron's dev warning).
+  - Split the 1 MB main bundle (lazy-load the mastering, lyric-style and export panels).
+  - Move `startExport` out of `ExportPanel.tsx` so React Fast Refresh keeps working.
+  - Normalise line endings (`.gitattributes`).

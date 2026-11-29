@@ -65,4 +65,4 @@ controls, 16 Google fonts. Mastering: presets, loudness targets, A/B, fine tunin
 effects. Export: 720p–4K, 24–60 fps, x264 / x265 / NVENC / AMF / QSV (whatever works on the PC), BT.709, AAC 320k from
 the mastered mix. Projects: save/open `.remixwell` (media referenced by path; missing files flagged).
 
-Next: clip audio, relink missing media, bundled ffmpeg, WebCodecs decode for playback too.
+Next: see [ROADMAP.md](ROADMAP.md).
