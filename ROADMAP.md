@@ -119,8 +119,17 @@ Everything above was tested with generated media. These checks may turn up bugs 
      drawn and what plays always agree. Peaks are cached per buffer. Checked in the browser with a 20 s piece of your
      song: no pill before mastering; after it, the waveform redraws from the master (taller, it's louder); a click on
      the pill goes back to the original.
-6. **Files over 2 GB.** `ClipDecoder` loads the whole file into memory and gives up above 2 GB, falling back to
+6. [x] **Files over 2 GB.** `ClipDecoder` loads the whole file into memory and gives up above 2 GB, falling back to
    seeking. Stream the media data with HTTP range requests instead: `media://` already supports ranges.
+   - Done 2026-11-28 for every MP4/MOV: `ClipDecoder` walks the top-level boxes and reads only ftyp + moov with range
+     requests (moov handed to mp4box right after ftyp, so it parses when it sits after the media data), then fetches
+     sample data in 8 MB windows as it decodes. A server without ranges or a fragmented MP4 falls back to the old
+     whole-file read (up to 2 GB). Checked: a 4.33 GB MP4 (64-bit mdat size, co64 offsets, moov at the end) made from
+     your clip decodes in order 2¼ hours in, bit-identical to the seeking path, 4.4 s vs 44.8 s. On the 7-clip
+     lossless test (every rotation, HEVC 60 fps, faststart MP4, MOV) the new reader matches the old one in 1889 of 1890
+     frames; the other differs by ≤2 levels in 7 pixels, the same way on every run (not a data error, which would
+     corrupt far more; likely the hardware decoder's output path). Also found and fixed while testing: feeding the
+     decoder from a promise that woke its own wait loop spun in microtasks and stalled the decoder at a clip's end.
 
 ## P2: editor features (candidates: confirm with the user first)
 

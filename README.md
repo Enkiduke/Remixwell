@@ -41,7 +41,8 @@ server's hot reload restarts the test.
 ### How export is fast
 
 1. **Video clips decode in order** with WebCodecs (GPU hardware decode), not by seeking a `<video>` per frame. MP4/MOV
-   are demuxed directly (mp4box); WebM/MKV are first stream-copied into a temporary MP4 by ffmpeg. Rotated phone clips
+   are demuxed directly (mp4box), reading the index and then the sample data in windows with range requests, so file
+   size doesn't matter; WebM/MKV are first stream-copied into a temporary MP4 by ffmpeg. Rotated phone clips
    are decoded as stored and turned upright in the media shader (from the track matrix). Anything WebCodecs can't
    decode (or a mirrored track) falls back to seeking. Frames match the seeking path bit for bit for unrotated H.264.
 2. **The GPU packs the encoder's input**: the float frame is converted to BT.709 limited-range YUV 4:2:0 (8-bit, or

@@ -82,6 +82,8 @@ export interface SelfTestOptions {
    * file missing, "Locate…" one of them at `locate`, expect everything relinked, then master and export it as usual.
    */
   relink?: { project: string; locate: string };
+  /** With `media.files`: every video clip uses `length` seconds from `in` (e.g. a few seconds deep into a huge file). */
+  trim?: { in: number; length: number };
   /** Also cancel a second export part-way (its file must be gone) and reopen the saved project (all media relinked). */
   checks?: boolean;
   /** With `media.files`: second clip at 50% volume, third trimmed 1.5 s at the start, fourth split at 2 s (clip audio check). */
@@ -91,8 +93,12 @@ export interface SelfTestOptions {
 async function importPaths(paths: string[]): Promise<MediaAsset[]> {
   const map = new Map<File, string>();
   const files = await Promise.all(paths.map(async (path) => {
-    const blob = await (await fetch(mediaUrl(path))).blob();
-    const file = new File([blob], path.split(/[\\/]/).pop()!, { type: blob.type });
+    const name = path.split(/[\\/]/).pop()!;
+    // Only the song is read into memory (the audio engine decodes a File); pictures and clips stream from disk by path,
+    // as in the app, so huge files work.
+    const isAudio = /\.(wav|mp3|flac|ogg|m4a|aac|opus)$/i.test(name);
+    const blob = isAudio ? await (await fetch(mediaUrl(path))).blob() : new Blob([]);
+    const file = new File([blob], name, { type: blob.type });
     map.set(file, path);
     return file;
   }));
@@ -133,6 +139,11 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
         for (const a of assets) if (a.kind !== 'audio') s.addToTimeline(a.id);
         const song = assets.find((a) => a.kind === 'audio');
         if (song) s.addToTimeline(song.id);
+        if (options.trim) {
+          for (const c of useEditor.getState().project.clips) {
+            if (useEditor.getState().project.assets.find((a) => a.id === c.assetId)?.kind === 'video') s.updateClip(c.id, { inPoint: options.trim.in, duration: options.trim.length });
+          }
+        }
         if (options.edits) {
           const cs = useEditor.getState().project.clips;
           if (cs[1]) s.updateClip(cs[1].id, { volume: 0.5 });
