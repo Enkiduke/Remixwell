@@ -12,6 +12,7 @@ import { DND, transitionLabel } from '../project/transitions';
 import { MIN_CLIP_DURATION, type MediaAsset, type PlacedClip, type Transition } from '../project/types';
 import { deleteSelection, splitAtPlayhead } from './commands';
 import { importAndAdd } from './SidePanel';
+import { STRIP_HEIGHT, filmstripFor } from '../render/filmstrip';
 import { TIMELINE_ORIGIN, clientToContentX, scrollToKeep, timeToX as scaleX, xToTime as scaleT } from './timelineScale';
 
 type Drag =
@@ -195,6 +196,10 @@ export function Timeline() {
   const trimmedIndex = drag?.kind === 'trim' && drag.edge === 'right' ? placed.findIndex((p) => p.clip.id === drag.clipId) : -1;
   const ripple = (p: PlacedClip) => (trimmedIndex >= 0 && p.index > trimmedIndex && drag?.kind === 'trim' ? drag.delta * zoom : 0);
 
+  /** In-point the filmstrip shows from, following a left trim in progress. */
+  const stripInPoint = (p: PlacedClip) =>
+    p.clip.inPoint + (drag?.kind === 'trim' && drag.edge === 'left' && drag.clipId === p.clip.id ? drag.delta : 0);
+
   // Clip geometry including an in-progress trim.
   const geometry = (p: PlacedClip) => {
     let left = timeToX(p.start) + ripple(p);
@@ -285,7 +290,7 @@ export function Timeline() {
       </div>
       <div className="timeline-scroll" ref={scrollRef} onPointerDown={beginBox}>
         <div className="timeline-content" ref={contentRef} style={{ width: contentWidth }}>
-          <Ruler zoom={zoom} width={contentWidth} onPointerDown={startScrub} />
+          <Ruler zoom={zoom} width={contentWidth} scrollRef={scrollRef} onPointerDown={startScrub} />
 
           {/* video track */}
           <div className="track video" ref={videoTrackRef} onDragOver={onTrackDragOver} onDragLeave={() => setDropIndex(null)} onDrop={onTrackDrop}>
@@ -308,7 +313,9 @@ export function Timeline() {
                     if (effect) { e.preventDefault(); e.stopPropagation(); editor.addEffect(p.clip.id, effect); editor.selectClip(p.clip.id); }
                   }}
                 >
-                  <ClipStrip asset={asset} width={width} />
+                  {asset?.kind === 'video' && !asset.missing
+                    ? <VideoStrip asset={asset} inPoint={stripInPoint(p)} width={width} zoom={zoom} scrollRef={scrollRef} />
+                    : <ClipStrip asset={asset} width={width} />}
                   <span className="clip-label">{asset?.name ?? 'Missing media'} · {formatTime(p.clip.duration, true)}</span>
                   {p.clip.effects.length > 0 && <span className="clip-fx">FX {p.clip.effects.length}</span>}
                   <div className="clip-handle left" onPointerDown={(e) => beginClipDrag(e, p, 'left')} />
@@ -410,14 +417,43 @@ function markerTime(placed: PlacedClip[], index: number) {
   return index >= placed.length ? placed[placed.length - 1].end : placed[index].start;
 }
 
-function Ruler({ zoom, width, onPointerDown }: { zoom: number; width: number; onPointerDown: (e: ReactPointerEvent) => void }) {
+/**
+ * Ticks and labels for the part of the timeline on screen (plus a screen either side), so zooming into a long song
+ * doesn't build thousands of tick elements. The window moves in whole-screen steps, so scrolling rarely re-renders.
+ */
+/**
+ * Ticks and labels for the part of the timeline on screen (plus a screen either side), so zooming into a long song
+ * doesn't build thousands of tick elements. The window is kept in seconds and moves in half-screen steps, so it stays
+ * valid through a zoom step (which keeps the time under the pointer in place) and scrolling rarely re-renders it.
+ */
+function Ruler({ zoom, width, scrollRef, onPointerDown }: {
+  zoom: number; width: number; scrollRef: React.RefObject<HTMLDivElement | null>; onPointerDown: (e: ReactPointerEvent) => void;
+}) {
+  const [viewStart, setViewStart] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => {
+      const z = useEditor.getState().zoom;
+      const half = Math.max(200, el.clientWidth) / z / 2;
+      setViewStart(Math.floor(scaleT(el.scrollLeft, z) / half) * half);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => { el.removeEventListener('scroll', update); window.removeEventListener('resize', update); };
+  }, [scrollRef]);
+
   // Pick a label step that keeps labels ~80px+ apart.
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
   const major = steps.find((s) => s * zoom >= 80) ?? 600;
   const minor = major / (major >= 10 ? 5 : 2);
-  const total = scaleT(width, zoom);
+  const span = Math.max(200, scrollRef.current?.clientWidth ?? 2000) / zoom;
+  const from = Math.max(0, Math.floor((viewStart - span) / major) * major);
+  const to = Math.min(scaleT(width, zoom), viewStart + 2.5 * span);
   const ticks = [];
-  for (let t = 0; t <= total; t += minor) {
+  for (let i = Math.round(from / minor); i * minor <= to; i++) {
+    const t = i * minor;
     const isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
     const x = scaleX(t, zoom);
     ticks.push(<div key={`t${t}`} className={`tick${isMajor ? ' major' : ''}`} style={{ left: x }} />);
@@ -426,12 +462,79 @@ function Ruler({ zoom, width, onPointerDown }: { zoom: number; width: number; on
   return <div className="ruler" onPointerDown={onPointerDown}>{ticks}</div>;
 }
 
-/** Repeats the asset's thumbnail along the clip, like a film strip. */
+/** Photos: the thumbnail repeated along the clip. */
 function ClipStrip({ asset, width }: { asset: MediaAsset | undefined; width: number }) {
   if (!asset?.thumbnail) return null;
   const tileW = Math.max(30, 64 * (asset.width / Math.max(1, asset.height)));
   const count = Math.min(200, Math.ceil(width / tileW));
   return <div className="clip-strip">{Array.from({ length: count }, (_, i) => <img key={i} src={asset.thumbnail} alt="" draggable={false} style={{ width: tileW }} />)}</div>;
+}
+
+/**
+ * Video: frames from the clip's own span (they follow trims), one per tile, drawn into a canvas that only covers the
+ * part of the clip on screen and redraws itself on scroll without re-rendering the timeline.
+ */
+function VideoStrip({ asset, inPoint, width, zoom, scrollRef }: {
+  asset: MediaAsset; inPoint: number; width: number; zoom: number; scrollRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const strip = useMemo(() => filmstripFor(asset.url, asset.duration, asset.width, asset.height), [asset.url, asset.duration, asset.width, asset.height]);
+  const fallback = useMemo(() => { if (!asset.thumbnail) return null; const img = new Image(); img.src = asset.thumbnail; return img; }, [asset.thumbnail]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    const canvas = canvasRef.current;
+    const scroller = scrollRef.current;
+    if (!box || !canvas || !scroller) return;
+    let raf = 0;
+    const draw = () => {
+      raf = 0;
+      const clip = box.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      const margin = 200;
+      const x0 = Math.max(0, Math.floor(view.left - margin - clip.left));
+      const x1 = Math.min(width, Math.ceil(view.right + margin - clip.left));
+      const visible = Math.max(0, x1 - x0);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.style.left = `${x0}px`;
+      canvas.style.width = `${visible}px`;
+      const w = Math.max(1, Math.round(visible * dpr));
+      const h = Math.round(STRIP_HEIGHT * dpr);
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const g = canvas.getContext('2d')!;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, visible, STRIP_HEIGHT);
+      if (!visible) return;
+      // Tiles are anchored to the clip's start, so they stay put while scrolling; each shows the source frame at its
+      // middle, from the clip's in-point.
+      const tile = strip.frameWidth;
+      const last = Math.max(0, asset.duration - 0.05);
+      for (let k = Math.floor(x0 / tile); k * tile < x1; k++) {
+        const time = Math.min(last, inPoint + ((k + 0.5) * tile) / zoom);
+        const frame = strip.frameAt(time) ?? (fallback?.complete ? fallback : undefined);
+        if (frame) g.drawImage(frame, k * tile - x0, 0, tile, STRIP_HEIGHT);
+      }
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(draw); };
+    // Scroll events already arrive once per frame, so they draw straight away.
+    const onScroll = () => { cancelAnimationFrame(raf); draw(); };
+    draw();
+    const unsubscribe = strip.subscribe(schedule);
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', schedule);
+    fallback?.addEventListener('load', schedule);
+    return () => {
+      cancelAnimationFrame(raf);
+      unsubscribe();
+      scroller.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', schedule);
+      fallback?.removeEventListener('load', schedule);
+    };
+  }, [strip, fallback, inPoint, width, zoom, asset.duration, scrollRef]);
+
+  return <div className="clip-strip" ref={boxRef}><canvas ref={canvasRef} className="film" /></div>;
 }
 
 function Seam({ placed, prev, zoom, x, active, onActivate, onDropTransition, onRemove }: {

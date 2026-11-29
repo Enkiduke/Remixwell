@@ -181,7 +181,23 @@ Everything above was tested with generated media. These checks may turn up bugs 
     the empty track end, Shift adds), click-to-clear. Export: not run separately; group edits produce the same plain
     clip list that single moves/deletes and the copies self-test already export.
 - [ ] **Ripple-delete options:** close the gap (today's magnetic behaviour) vs. leave a gap or black hold.
-- [ ] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.
+- [x] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.
+  - Before: `ClipStrip` repeated the asset's single import thumbnail along every clip.
+  - Done 2026-11-28 (`src/render/filmstrip.ts`). Each video file gets small frames on a time grid (every 0.25 s, or
+    300 frames at most for long files), grabbed in the background with a hidden `<video>` (so rotation and codecs
+    match the preview), one file at a time, coarse-to-fine so the whole clip shows something after a few seeks.
+    Each clip draws its tiles (anchored to the clip's start, each showing the source frame under its middle, from the
+    in-point) into one canvas covering only the on-screen part, redrawn on scroll without re-rendering React; the
+    import thumbnail stands in until frames arrive. Extraction pauses while an export runs. The ruler now only builds
+    ticks for the screen around the view (it built one element per tick across the whole song: 1,229 at 160 px/s).
+    Checked: unit tests (frame order, grid step, nearest frame); in the browser on your clips: 41 frames per 10 s
+    clip; after a 2-tile left trim, each tile is pixel-identical to the tile two to its right before the trim, and
+    back after undo; with 21 clips, every on-screen strip covers its visible part at 5 zoom/scroll combinations; a
+    scroll redraw of all strips takes 0.6–6.5 ms; a zoom step went from 40–90 ms to 24–28 ms (hidden pane, so timer
+    figures are rough; I couldn't watch real frame rates there). The ruler covers the view at 6 zoom/scroll
+    combinations and clicked labels seek to their times. Export: the lossless self-test's video frames are identical
+    to the run before this change (photo frames differ as in P3), and the export took 12.9 s with extraction paused vs
+    19.0 s with the strips decoding alongside it.
 
 ## P2: editor features (candidates: confirm with the user first)
 

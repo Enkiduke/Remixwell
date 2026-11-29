@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { pauseFilmstrips } from '../render/filmstrip';
 import { create } from 'zustand';
 import { Button, ProgressBar } from '@fluentui/react-components';
 import { ArrowExportUp24Regular, CheckmarkCircle24Filled, Folder24Regular, Open24Regular } from '@fluentui/react-icons';
@@ -42,6 +43,7 @@ export async function startExport(settings: { res: Res; fps: number; encoder: st
   const controller = new AbortController();
   useExport.setState({ status: { kind: 'running', progress: null, outputPath: target, controller } });
   const t0 = performance.now();
+  pauseFilmstrips(true); // the timeline's thumbnails can wait; export gets the decoder
   try {
     const result = await exportVideo(project, { outputPath: target, width, height, fps: settings.fps, encoder: settings.encoder, quality: settings.quality }, (progress) => {
       const current = useExport.getState().status;
@@ -52,6 +54,8 @@ export async function startExport(settings: { res: Res; fps: number; encoder: st
   } catch (error) {
     useExport.setState({ status: { kind: 'error', message: (error as Error).message } });
     throw error;
+  } finally {
+    pauseFilmstrips(false);
   }
 }
 
