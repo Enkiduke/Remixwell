@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { Button, Tooltip } from '@fluentui/react-components';
 import { ArrowFit24Regular, Cut24Regular, Delete24Regular, ZoomIn24Regular, ZoomOut24Regular, ImageMultiple24Regular, MusicNote224Regular, TextT24Regular, SlideTransition24Regular, Add24Regular } from '@fluentui/react-icons';
 import { player, usePlayhead, usePlaying } from '../player/player';
+import { waveformPeaks } from '../audio/waveform';
+import { setPreviewMode, useMastering } from '../mastering/controller';
 import type { LyricLine } from '../types';
 import { useEditor } from '../project/store';
 import { formatTime, placeClips, projectDuration, effectiveTransitionDuration } from '../project/timeline';
@@ -339,32 +341,27 @@ function Seam({ placed, prev, zoom, x, active, onActivate, onDropTransition, onR
   );
 }
 
-/** The song with its waveform, drawn once from the decoded audio. */
+/**
+ * The song with its waveform: of the version you hear, so the mastered one once a master is ready (mastering switches
+ * the A/B to it), with a pill to switch back to the original (the same switch as the Audio panel's A/B).
+ */
 function AudioClip({ asset, left, width }: { asset: MediaAsset; left: number; width: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [peaks, setPeaks] = useState<Float32Array | null>(null);
+  const [peaks, setPeaks] = useState<{ data: Float32Array; mastered: boolean } | null>(null);
+  const mastered = useMastering((s) => (s.renderState.status === 'ready' ? s.masteredBuffer : null));
+  const showMastered = useMastering((s) => s.previewMode === 'mastered') && !!mastered;
 
   useEffect(() => {
     let cancelled = false;
     const poll = () => {
-      const buffer = player.audio.originalAudioBuffer;
       if (cancelled) return;
+      const buffer = showMastered ? mastered : player.audio.originalAudioBuffer;
       if (!buffer || Math.abs(buffer.duration - asset.duration) > 0.5) { setTimeout(poll, 150); return; }
-      const bins = 4000;
-      const data = buffer.getChannelData(0);
-      const other = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : data;
-      const out = new Float32Array(bins);
-      const per = Math.floor(data.length / bins) || 1;
-      for (let b = 0; b < bins; b++) {
-        let max = 0;
-        for (let i = b * per, end = Math.min(data.length, i + per); i < end; i += 4) max = Math.max(max, Math.abs(data[i]), Math.abs(other[i]));
-        out[b] = max;
-      }
-      setPeaks(out);
+      setPeaks({ data: waveformPeaks(buffer), mastered: showMastered });
     };
     poll();
     return () => { cancelled = true; };
-  }, [asset]);
+  }, [asset, mastered, showMastered]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -375,9 +372,9 @@ function AudioClip({ asset, left, width }: { asset: MediaAsset; left: number; wi
     canvas.height = h;
     const g = canvas.getContext('2d')!;
     g.clearRect(0, 0, w, h);
-    g.fillStyle = 'rgba(190, 170, 255, 0.85)';
+    g.fillStyle = peaks.mastered ? 'rgba(150, 235, 210, 0.9)' : 'rgba(190, 170, 255, 0.85)';
     for (let x = 0; x < w; x++) {
-      const v = peaks[Math.floor((x / w) * peaks.length)];
+      const v = peaks.data[Math.floor((x / w) * peaks.data.length)];
       const bar = Math.max(1, v * (h - 6));
       g.fillRect(x, (h - bar) / 2, 1, bar);
     }
@@ -386,7 +383,17 @@ function AudioClip({ asset, left, width }: { asset: MediaAsset; left: number; wi
   return (
     <div className="audio-clip" style={{ left, width }}>
       <canvas ref={canvasRef} />
+      <div className="audio-head">
+      {mastered && (
+        <Tooltip content={showMastered ? 'Showing and playing the master. Click for the original.' : 'Showing and playing the original. Click for the master.'} relationship="description">
+          <button className={`wave-mode${showMastered ? ' on' : ''}`} onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); setPreviewMode(showMastered ? 'original' : 'mastered'); }}>
+            {showMastered ? 'Mastered' : 'Original'}
+          </button>
+        </Tooltip>
+      )}
       <span className="clip-label">{asset.name}</span>
+      </div>
     </div>
   );
 }

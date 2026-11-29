@@ -113,7 +113,12 @@ Everything above was tested with generated media. These checks may turn up bugs 
      x265, NVENC H.264 and HEVC, exported with clip audio (still 0.00 ms lag), cancelled and reopened. x264 output is
      bit-identical to the 2020 build's, and the test export ran in 30.7 s instead of 36.9 s. The build has AV1 NVENC,
      but RTX 20xx can't use it and it isn't offered. Not checked: the NSIS installer itself, or another PC.
-5. **Timeline waveform shows the mastered audio** once a master is ready, with a toggle back to the original.
+5. [x] **Timeline waveform shows the mastered audio** once a master is ready, with a toggle back to the original.
+   - Done 2026-11-28: the waveform shows the version you hear (the master once it's ready, drawn in green), and a
+     Mastered/Original pill on the song clip switches back; it's the same switch as the Audio panel's A/B, so what's
+     drawn and what plays always agree. Peaks are cached per buffer. Checked in the browser with a 20 s piece of your
+     song: no pill before mastering; after it, the waveform redraws from the master (taller, it's louder); a click on
+     the pill goes back to the original.
 6. **Files over 2 GB.** `ClipDecoder` loads the whole file into memory and gives up above 2 GB, falling back to
    seeking. Stream the media data with HTTP range requests instead: `media://` already supports ranges.
 
