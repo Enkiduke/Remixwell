@@ -87,6 +87,8 @@ export interface Project {
   assets: MediaAsset[];
   /** The main video track. Clips play back to back in order (a "magnetic" track, like Clipchamp's). */
   clips: VideoClip[];
+  /** Project-wide effects layer applied seamlessly across all clips and transitions. */
+  effects: EffectInstance[];
   audio: AudioTrack | null;
   /** Timed lyrics, drawn over the video. */
   lyrics: LyricsData | null;
@@ -95,6 +97,10 @@ export interface Project {
   fonts: ImportedGoogleFont[];
   /** Song vs clip audio: -1 song only, 0 both at full level, 1 clip audio only (see audio/clipAudio.ts). */
   audioBalance: number;
+  /** Transition from black into the first clip, at the very start of the video. */
+  intro?: Transition;
+  /** Transition from the last clip to black, at the very end of the video. */
+  outro?: Transition;
 }
 
 /** A clip with its resolved position on the timeline. */

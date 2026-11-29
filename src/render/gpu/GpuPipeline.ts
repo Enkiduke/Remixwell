@@ -11,7 +11,10 @@ import { DEPTH_PRIOR_FRAGMENT, MEDIA_FRAGMENT, OUTPUT_FRAGMENT, SOLID_FRAGMENT, 
 export type MediaElement = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | ImageBitmap | VideoFrame;
 
 export interface ClipRender {
-  /** Source pixels (image, current video frame). Null draws black. */
+  /**
+   * Source pixels (image, current video frame). Null draws the last texture uploaded under `mediaKey` if there is
+   * one (a <video> that is seeking or still loading keeps its last frame instead of flashing black), else black.
+   */
   media: MediaElement | null;
   /** Changes whenever the media's pixels change (e.g. the video time), so the texture is re-uploaded. */
   mediaStamp: number;
@@ -29,6 +32,21 @@ export interface ClipRender {
   clipDuration: number;
   audio: AudioFeatureFrame;
   seed: number;
+}
+
+export interface GlobalEffectsRender {
+  effects: EffectInstance[];
+  time: number;
+  audio: AudioFeatureFrame;
+  seed: number;
+}
+
+interface EffectFrameContext {
+  time: number;
+  audio: AudioFeatureFrame;
+  seed: number;
+  transform?: ClipTransform;
+  clipDuration?: number;
 }
 
 interface Slot { a: Target; b: Target; result: Target }
@@ -84,6 +102,7 @@ export class GpuPipeline {
   private heightValue = 0;
   private slots: [Slot, Slot] | null = null;
   private mixTarget: Target | null = null;
+  private mixResult: Target | null = null;
   private depth: Target | null = null;
   private neutralDepth: WebGLTexture;
   private whiteMask: WebGLTexture;
@@ -129,6 +148,7 @@ export class GpuPipeline {
       return { a, b, result: a };
     }) as [Slot, Slot];
     this.mixTarget = gpu.acquire(width, height, 'half');
+    this.mixResult = null;
     this.depth = gpu.acquire(width, height, 'byte');
   }
 
@@ -144,12 +164,14 @@ export class GpuPipeline {
     }
   }
 
-  private frameUniforms(input: ClipRender, reactScale: number): Record<string, UniformInput> {
+  private frameUniforms(input: EffectFrameContext, reactScale: number): Record<string, UniformInput> {
     const { audio } = input;
     const aspect = this.widthValue / this.heightValue;
-    const camera = cameraFor(input.transform, input.clipTime, input.clipDuration, aspect);
+    const camera = input.transform
+      ? cameraFor(input.transform, input.time, input.clipDuration ?? 0, aspect)
+      : { zoom: 1, roll: 0, panX: 0, panY: 0 };
     return {
-      uTime: input.clipTime,
+      uTime: input.time,
       uAspect: aspect,
       uSeed: ((input.seed >>> 0) % 100000) / 100000,
       uBass: audio.bass * reactScale, uMid: audio.mid * reactScale, uHigh: audio.high * reactScale,
@@ -183,7 +205,8 @@ export class GpuPipeline {
 
   private drawSource(target: Target, input: ClipRender) {
     const { gpu } = this;
-    const texture = input.media ? this.mediaTexture(input.media, input.mediaStamp, input.mediaKey) : null;
+    const texture = input.media ? this.mediaTexture(input.media, input.mediaStamp, input.mediaKey)
+      : input.mediaKey ? this.mediaTextures.get(input.mediaKey) ?? null : null;
     const program = texture ? this.program('media', MEDIA_FRAGMENT) : null;
     if (!texture || !program) {
       gpu.draw(this.program('solid', SOLID_FRAGMENT)!, target, {}, {});
@@ -191,17 +214,24 @@ export class GpuPipeline {
     }
     const t = input.transform;
     const turns = input.mediaRotation ?? 0;
+    const ctx: EffectFrameContext = {
+      time: input.clipTime,
+      audio: input.audio,
+      seed: input.seed,
+      transform: input.transform,
+      clipDuration: input.clipDuration,
+    };
     gpu.draw(program, target, { uPhoto: texture.tex }, {
-      ...this.frameUniforms(input, 0), uRes: [target.w, target.h], uRotation: turns,
+      ...this.frameUniforms(ctx, 0), uRes: [target.w, target.h], uRotation: turns,
       uImgAspect: turns % 2 ? texture.height / texture.width : texture.width / texture.height,
       uFit: t.fit === 'contain' ? 1 : 0, uUserScale: t.scale, uOffset: [t.offsetX, t.offsetY],
     });
   }
 
-  private runEffect(def: EffectDef, instance: EffectInstance, io: { cur: Target; other: Target }, input: ClipRender) {
+  private runEffect(def: EffectDef, instance: EffectInstance, io: { cur: Target; other: Target }, ctx: EffectFrameContext) {
     const { gpu } = this;
     const reactScale = def.reactive ? Number(instance.params.react ?? 0.5) * 2 : 0;
-    const common = this.frameUniforms(input, reactScale);
+    const common = this.frameUniforms(ctx, reactScale);
     const params = paramUniforms(def.params, instance.params);
     const declarations = paramDeclarations(def.params);
     const temps = new Map<string, Target>();
@@ -237,22 +267,68 @@ export class GpuPipeline {
     [io.cur, io.other] = [io.other, io.cur];
   }
 
+  private activeEffects(effects: EffectInstance[]): EffectInstance[] {
+    return effects.filter((effect) => effect.enabled && Number(effect.params.amount ?? 1) > 0);
+  }
+
+  private runEffectStack(effects: EffectInstance[], io: { cur: Target; other: Target }, ctx: EffectFrameContext) {
+    const stack = this.activeEffects(effects);
+    if (stack.length === 0) return;
+    if (stack.some((effect) => getEffect(effect.type)?.needsDepth) && this.depth) {
+      const program = this.program('depth-prior', DEPTH_PRIOR_FRAGMENT);
+      if (program) this.gpu.draw(program, this.depth, { uSrc: io.cur }, { ...this.frameUniforms(ctx, 0), uRes: [this.depth.w, this.depth.h] });
+    }
+    for (const instance of stack) {
+      const def = getEffect(instance.type);
+      if (def) this.runEffect(def, { ...instance, params: { ...defaultParams(def.params), ...instance.params } }, io, ctx);
+    }
+  }
+
   /** Renders one clip (media + effect stack) into slot 0 or 1. */
   renderClip(slotIndex: 0 | 1, input: ClipRender) {
     if (!this.slots) throw new Error('GpuPipeline.resize() must be called first');
     const slot = this.slots[slotIndex];
     const io = { cur: slot.a, other: slot.b };
     this.drawSource(io.cur, input);
-    const stack = input.effects.filter((effect) => effect.enabled && Number(effect.params.amount ?? 1) > 0);
-    if (stack.some((effect) => getEffect(effect.type)?.needsDepth) && this.depth) {
-      const program = this.program('depth-prior', DEPTH_PRIOR_FRAGMENT);
-      if (program) this.gpu.draw(program, this.depth, { uSrc: io.cur }, { ...this.frameUniforms(input, 0), uRes: [this.depth.w, this.depth.h] });
-    }
-    for (const instance of stack) {
-      const def = getEffect(instance.type);
-      if (def) this.runEffect(def, { ...instance, params: { ...defaultParams(def.params), ...instance.params } }, io, input);
-    }
+    this.runEffectStack(input.effects, io, {
+      time: input.clipTime,
+      audio: input.audio,
+      seed: input.seed,
+      transform: input.transform,
+      clipDuration: input.clipDuration,
+    });
     slot.result = io.cur;
+  }
+
+  /** Applies the project-wide effects layer onto a rendered clip slot or transition mix target. */
+  applyEffects(target: 0 | 1 | 'transition', input: GlobalEffectsRender) {
+    if (!this.slots || !this.mixTarget) return;
+    if (this.activeEffects(input.effects).length === 0) return;
+    const ctx: EffectFrameContext = { time: input.time, audio: input.audio, seed: input.seed };
+    if (target === 'transition') {
+      const cur = this.mixResult ?? this.mixTarget;
+      const io = { cur, other: this.slots[0].a };
+      this.runEffectStack(input.effects, io, ctx);
+      this.mixResult = io.cur;
+      return;
+    }
+    const slot = this.slots[target];
+    const io = { cur: slot.result, other: slot.result === slot.a ? slot.b : slot.a };
+    this.runEffectStack(input.effects, io, ctx);
+    slot.result = io.cur;
+  }
+
+  /** Fills a slot with black (the other side of a start or end transition). */
+  renderBlack(slotIndex: 0 | 1) {
+    if (!this.slots) return;
+    const slot = this.slots[slotIndex];
+    this.gpu.draw(this.program('solid', SOLID_FRAGMENT)!, slot.a, {}, {});
+    slot.result = slot.a;
+  }
+
+  /** Uploads a media frame ahead of time (the preview parks the next clip's video on its first frame). */
+  warm(media: MediaElement, stamp: number) {
+    this.mediaTexture(media, stamp);
   }
 
   /** Blends slot 0 (outgoing) into slot 1 (incoming). `mix` is 0..1. Call `output` afterwards. */
@@ -264,6 +340,7 @@ export class GpuPipeline {
       uRes: [this.widthValue, this.heightValue], uAspect: this.widthValue / this.heightValue, uMix: mix,
       uType: TRANSITION_INDEX[type] ?? 0, uSeed: ((seed >>> 0) % 100000) / 100000,
     });
+    this.mixResult = this.mixTarget;
   }
 
   /**
@@ -275,7 +352,7 @@ export class GpuPipeline {
     const program = this.program('output', OUTPUT_FRAGMENT);
     if (!program) return;
     if (source === 'black') this.gpu.draw(this.program('solid', SOLID_FRAGMENT)!, this.slots[0].a, {}, {});
-    const src = source === 'transition' ? this.mixTarget : source === 'black' ? this.slots[0].a : this.slots[0].result;
+    const src = source === 'transition' ? (this.mixResult ?? this.mixTarget) : source === 'black' ? this.slots[0].a : this.slots[0].result;
     if (overlay) this.overlayTex = this.gpu.uploadTexture(overlay, this.overlayTex ?? undefined, false);
     this.gpu.draw(program, null, { uSrc: src, uOverlay: overlay && this.overlayTex ? this.overlayTex : this.whiteMask }, {
       uRes: [this.widthValue, this.heightValue], uHasOverlay: overlay ? 1 : 0, uDither: 1,
@@ -300,7 +377,7 @@ export class GpuPipeline {
     const w = this.widthValue;
     const h = this.heightValue;
     if (source === 'black') gpu.draw(this.program('solid', SOLID_FRAGMENT)!, this.slots[0].a, {}, {});
-    const src = source === 'transition' ? this.mixTarget : source === 'black' ? this.slots[0].a : this.slots[0].result;
+    const src = source === 'transition' ? (this.mixResult ?? this.mixTarget) : source === 'black' ? this.slots[0].a : this.slots[0].result;
     if (overlay) this.overlayTex = gpu.uploadTexture(overlay, this.overlayTex ?? undefined, false);
     if (this.final?.w !== w || this.final?.h !== h) {
       if (this.final) gpu.release(this.final);

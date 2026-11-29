@@ -11,7 +11,7 @@ import { Properties } from './Properties';
 import { Timeline } from './Timeline';
 import { TopBar } from './TopBar';
 import { ToastHost } from './toast';
-import { copySelection, deleteSelection, duplicateSelection, pasteAtPlayhead, splitAtPlayhead } from './commands';
+import { copySelection, deleteSelection, toggleMuteSelection, duplicateSelection, pasteAtPlayhead, splitAtPlayhead } from './commands';
 import { cmdOpen, cmdSave } from './fileCommands';
 
 export function App() {
@@ -75,6 +75,7 @@ function useKeyboardShortcuts() {
       else if (event.key === 'Home') player.seek(0);
       else if (event.key === 'End') player.seek(player.duration());
       else if (event.key.toLowerCase() === 's' && !ctrl) splitAtPlayhead();
+      else if (event.key.toLowerCase() === 'm' && !ctrl) toggleMuteSelection();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

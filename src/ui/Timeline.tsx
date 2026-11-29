@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Tooltip } from '@fluentui/react-components';
-import { ArrowFit24Regular, Cut24Regular, Delete24Regular, ZoomIn24Regular, ZoomOut24Regular, ImageMultiple24Regular, MusicNote224Regular, TextT24Regular, SlideTransition24Regular, Add24Regular } from '@fluentui/react-icons';
+import { ArrowFit24Regular, Cut24Regular, Delete24Regular, ZoomIn24Regular, ZoomOut24Regular, ImageMultiple24Regular, MusicNote224Regular, TextT24Regular, SlideTransition24Regular, Add24Regular, Speaker216Regular, SpeakerMute16Regular } from '@fluentui/react-icons';
 import { player, usePlayhead, usePlaying } from '../player/player';
 import { waveformPeaks } from '../audio/waveform';
 import { setPreviewMode, useMastering } from '../mastering/controller';
 import type { LyricLine } from '../types';
 import { useEditor } from '../project/store';
-import { formatTime, placeClips, projectDuration, effectiveTransitionDuration } from '../project/timeline';
+import { edgeDurations, formatTime, placeClips, projectDuration, effectiveTransitionDuration } from '../project/timeline';
 import { SNAP_PX, snapTargets, snapTime, type SnapSources } from '../project/snap';
 import { DND, transitionLabel } from '../project/transitions';
 import { MIN_CLIP_DURATION, type MediaAsset, type PlacedClip, type Transition } from '../project/types';
@@ -32,6 +32,7 @@ export function Timeline() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [activeSeam, setActiveSeam] = useState<number | null>(null);
+  const transitionEdge = useEditor((s) => s.transitionEdge);
   /** Time a drag is snapped to, drawn as the snap line. */
   const [snapLine, setSnapLine] = useState<number | null>(null);
 
@@ -318,6 +319,19 @@ export function Timeline() {
                     : <ClipStrip asset={asset} width={width} />}
                   <span className="clip-label">{asset?.name ?? 'Missing media'} · {formatTime(p.clip.duration, true)}</span>
                   {p.clip.effects.length > 0 && <span className="clip-fx">FX {p.clip.effects.length}</span>}
+                  {asset?.kind === 'video' && (
+                    <Tooltip content={p.clip.muted ? "Clip's sound is off. Click to turn it on (M)" : "Turn off this clip's sound (M)"} relationship="label">
+                      <button className={`clip-mute${p.clip.muted ? ' on' : ''}`} onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Part of a multi-selection: the whole selection follows this clip.
+                          const ids = selected.has(p.clip.id) && selected.size > 1 ? [...selected] : [p.clip.id];
+                          editor.setClipsMuted(ids, !p.clip.muted);
+                        }}>
+                        {p.clip.muted ? <SpeakerMute16Regular /> : <Speaker216Regular />}
+                      </button>
+                    </Tooltip>
+                  )}
                   <div className="clip-handle left" onPointerDown={(e) => beginClipDrag(e, p, 'left')} />
                   <div className="clip-handle right" onPointerDown={(e) => beginClipDrag(e, p, 'right')} />
                 </div>
@@ -332,6 +346,20 @@ export function Timeline() {
                 onRemove={() => editor.setTransition(p.clip.id, undefined)}
               />
             ))}
+            {placed.length > 0 && (() => {
+              const edges = edgeDurations(placed, project);
+              const end = placed[placed.length - 1].end;
+              const endShift = trimmedIndex >= 0 && drag?.kind === 'trim' ? drag.delta * zoom : 0;
+              const open = (edge: 'intro' | 'outro') => { editor.selectClip(null); editor.setTransitionEdge(edge); editor.setPanel('transitions'); };
+              return (
+                <>
+                  <EdgeSeam edge="intro" x={timeToX(0)} span={edges.intro * zoom} transition={project.intro} active={transitionEdge === 'intro'}
+                    onActivate={() => open('intro')} onDropTransition={(t) => editor.setEdgeTransition('intro', t)} onRemove={() => editor.setEdgeTransition('intro', undefined)} />
+                  <EdgeSeam edge="outro" x={timeToX(end) + endShift} span={edges.outro * zoom} transition={project.outro} active={transitionEdge === 'outro'}
+                    onActivate={() => open('outro')} onDropTransition={(t) => editor.setEdgeTransition('outro', t)} onRemove={() => editor.setEdgeTransition('outro', undefined)} />
+                </>
+              );
+            })()}
             {(dropIndex !== null || (drag?.kind === 'move' && drag.dropIndex !== null)) && placed.length > 0 && (
               <div className="drop-marker" style={{ left: timeToX(markerTime(placed, dropIndex ?? (drag as { dropIndex: number }).dropIndex)) }} />
             )}
@@ -550,6 +578,38 @@ function Seam({ placed, prev, zoom, x, active, onActivate, onDropTransition, onR
       <Tooltip content={transition ? `${transitionLabel(transition.type)} · ${transition.duration.toFixed(1)}s (right-click to remove)` : 'Add a transition'} relationship="label">
         <button
           className={`seam${transition ? ' has' : ''}${active || over ? ' active' : ''}`}
+          style={{ left: x, transform: over ? 'scale(1.25)' : undefined }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={onActivate}
+          onContextMenu={(e) => { e.preventDefault(); onRemove(); }}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes(DND.transition)) { e.preventDefault(); e.stopPropagation(); setOver(true); } }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => {
+            setOver(false);
+            const raw = e.dataTransfer.getData(DND.transition);
+            if (raw) { e.preventDefault(); e.stopPropagation(); onDropTransition(JSON.parse(raw) as Transition); }
+          }}
+        >
+          {transition ? <SlideTransition24Regular fontSize={14} /> : <Add24Regular fontSize={14} />}
+        </button>
+      </Tooltip>
+    </>
+  );
+}
+
+/** The start or end of the video: a transition from or to black. */
+function EdgeSeam({ edge, x, span, transition, active, onActivate, onDropTransition, onRemove }: {
+  edge: 'intro' | 'outro'; x: number; span: number; transition: Transition | undefined; active: boolean;
+  onActivate: () => void; onDropTransition: (t: Transition) => void; onRemove: () => void;
+}) {
+  const [over, setOver] = useState(false);
+  const where = edge === 'intro' ? 'Start of the video: transition from black' : 'End of the video: transition to black';
+  return (
+    <>
+      {transition && span > 0 && <div className="seam-span" style={{ left: edge === 'intro' ? x : x - span, width: span }} />}
+      <Tooltip content={transition ? `${where} · ${transitionLabel(transition.type)} ${transition.duration.toFixed(1)}s (right-click to remove)` : `${where} (add one)`} relationship="label">
+        <button
+          className={`seam edge ${edge}${transition ? ' has' : ''}${active || over ? ' active' : ''}`}
           style={{ left: x, transform: over ? 'scale(1.25)' : undefined }}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onActivate}

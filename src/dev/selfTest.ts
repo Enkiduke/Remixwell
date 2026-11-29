@@ -94,6 +94,10 @@ export interface SelfTestOptions {
    * exactly with the originals'.
    */
   copies?: boolean;
+  /** Adds a 1 s crossfade from black at the start and to black at the end of the video. */
+  edges?: boolean;
+  /** Turns off every clip's own sound (with `"audioBalance":1` the export should be silent). */
+  muteAll?: boolean;
 }
 
 async function importPaths(paths: string[]): Promise<MediaAsset[]> {
@@ -182,13 +186,19 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
         { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },
       ] });
     }
+    if (options.edges) {
+      s.setEdgeTransition('intro', { type: 'crossfade', duration: 1 });
+      s.setEdgeTransition('outro', { type: 'crossfade', duration: 1 });
+      log('edges: crossfade from black at the start and to black at the end');
+    }
+    if (options.muteAll) s.setClipsMuted(useEditor.getState().project.clips.map((c) => c.id), true);
     const clips = useEditor.getState().project.clips;
     if (options.audioBalance !== undefined) s.setAudioBalance(options.audioBalance);
     log(`project: ${clips.length} clips, ${clips.map((c) => c.duration.toFixed(2)).join('+')}s`);
     let at = 0;
     for (const c of clips) {
       const a = useEditor.getState().project.assets.find((x) => x.id === c.assetId)!;
-      log(`clip ${a.name} at ${at.toFixed(3)}s, in ${c.inPoint.toFixed(3)}s, length ${c.duration.toFixed(3)}s, volume ${c.volume ?? 1}, transition ${c.transitionIn?.type ?? 'none'} ${c.transitionIn?.duration ?? 0}s`);
+      log(`clip ${a.name} at ${at.toFixed(3)}s, in ${c.inPoint.toFixed(3)}s, length ${c.duration.toFixed(3)}s, volume ${c.muted ? 'muted' : c.volume ?? 1}, transition ${c.transitionIn?.type ?? 'none'} ${c.transitionIn?.duration ?? 0}s`);
       at += c.duration;
     }
 

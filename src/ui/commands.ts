@@ -48,3 +48,11 @@ export function deleteSelection(): number {
   if (ids.length) useEditor.getState().removeClips(ids);
   return ids.length;
 }
+
+/** M: turns the selected video clips' own sound off (or back on when they're all off already). */
+export function toggleMuteSelection(): number {
+  const { project, setClipsMuted } = useEditor.getState();
+  const videos = selectedClips().filter((clip) => project.assets.find((a) => a.id === clip.assetId)?.kind === 'video');
+  if (videos.length) setClipsMuted(videos.map((clip) => clip.id), !videos.every((clip) => clip.muted));
+  return videos.length;
+}

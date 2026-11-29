@@ -180,6 +180,34 @@ Everything above was tested with generated media. These checks may turn up bugs 
     3 clips and undo, copy 2 and paste, four box drags (two clips, nothing when the box misses the video track, from
     the empty track end, Shift adds), click-to-clear. Export: not run separately; group edits produce the same plain
     clip list that single moves/deletes and the copies self-test already export.
+- [x] **Clip sound on/off where you can find it** (asked 2026-11-28: muting existed only under Properties > Clip).
+  - Done 2026-11-28: a speaker button on every video clip in the timeline (red when off; on a multi-selection it
+    switches them all), the M key for the selected clips, one undo step each; Properties keeps its switch. Checked
+    in the browser (button, undo, M on two clips and back) and in a lossless export with every clip muted and the
+    balance at clip-sound-only: the audio is digital silence (-91 dB; -0.1 dB unmuted).
+- [x] **Crossfades flashed black and stuttered** (reported 2026-11-28).
+  - Causes, all in how clips are shown during a transition: the preview drew a clip black whenever its `<video>`
+    wasn't ready, which happened at every transition (the incoming clip's video was only created when the transition
+    began, and the outgoing one was seeked to hold its last frame); and each side froze for half the transition (the
+    incoming clip on its first frame, the outgoing on its last) because transitions are centred on the cut.
+  - Fixed: the preview keeps a clip's last frame instead of black while its video seeks or loads, and loads and
+    parks the next clips' videos 3 s ahead. In a transition each side now plays on: footage beyond the trim points
+    where the file has it, or, for an untrimmed clip, slow motion across the transition (`sourceTimeAt`, unit-tested
+    to be continuous and never step backwards); preview and export both use it, and export's decoder reads that
+    extra footage. Tried and dropped: mixing in linear light (it brightened the middle of the fade by ~4 levels).
+  - Checked: preview in the browser, driving the compositor in play mode across a video→video and a video→photo
+    crossfade: 10+ black frames at each before, none after. Export (lossless, same project before and after, by
+    comparing consecutive frames in a centre crop, which only the incoming clip covers, and a corner crop, which only
+    the outgoing one covers, through a circle wipe): before, the incoming side was frozen for 6 frames and the outgoing
+    for 5; after, both keep moving. The export never went black even before (lowest 79 vs 80 average luma), so the
+    flash was the preview's. Not checked: watching playback at full frame rate (the browser pane was hidden).
+- [x] **Transitions at the start and end of the video** (from black into the first clip, from the last clip to black).
+  - Done 2026-11-28: project-level `intro`/`outro` (any of the 14 transitions, kept at the video's start and end when
+    clips move; never longer than the first/last clip leaves room for). Set them from the new buttons at either end of
+    the video track (click, then pick a tile, or drag a tile onto them; right-click removes), the first/last clip's
+    Properties, or the Transitions panel's "Fade in at start and out at end". Checked: unit tests; in the browser the
+    preview ramps 0→65 over the first second and 76→0 over the last; self-test `"edges":true` exported lossless:
+    luma rises from black (16) to full over exactly 30 frames at 30 fps and falls back over the last 30.
 - [ ] **Ripple-delete options:** close the gap (today's magnetic behaviour) vs. leave a gap or black hold.
 - [x] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.
   - Before: `ClipStrip` repeated the asset's single import thumbnail along every clip.
@@ -205,7 +233,6 @@ Natural next steps for a Clipchamp-style editor. The user hasn't asked for these
 building.
 
 - **Song placement:** set the song's start offset and trim it, with fade in/out (and matching fades in the export).
-- **Video fade from/to black** at the very start and end, in one click.
 - **Clip speed:** slow motion or speed-up per clip. WebCodecs decoding makes this exact in export.
 - **Text and titles:** a title card or caption track separate from the lyrics.
 - **Autosave and crash recovery,** plus an "Open recent" list in the File menu.

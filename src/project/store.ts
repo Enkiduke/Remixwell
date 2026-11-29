@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { getEffect } from '../effects/registry';
 import { defaultParams, makeEffect } from '../effects/stack';
-import type { ParamValue } from '../effects/types';
+import type { EffectInstance, ParamValue } from '../effects/types';
 import { DEFAULT_LYRIC_STYLE } from '../lyrics/defaultStyle';
 import type { ImportedGoogleFont } from '../fonts/googleFonts';
 import type { LyricLine, LyricsData, LyricStyle } from '../types';
@@ -22,6 +22,7 @@ export function emptyProject(): Project {
     settings: { width: 1920, height: 1080, fps: 30 },
     assets: [],
     clips: [],
+    effects: [],
     audio: null,
     lyrics: null,
     lyricStyle: DEFAULT_LYRIC_STYLE,
@@ -44,6 +45,8 @@ interface EditorState {
   selectedClipId: string | null;
   /** Every selected clip (Ctrl/Shift+click or a box on the timeline). */
   selectedClipIds: string[];
+  /** Whether the project-wide effects layer is focused in Properties / Effects panels. */
+  effectsLayerSelected: boolean;
   panel: PanelId;
   panelOpen: boolean;
   /** Pixels per second on the timeline. */
@@ -56,6 +59,8 @@ interface EditorState {
   setPanelOpen(open: boolean): void;
   /** Selects just this clip (or nothing). */
   selectClip(id: string | null): void;
+  /** Focuses the project-wide effects layer (clears clip selection). */
+  selectEffectsLayer(): void;
   /** Replaces the selection; `primary` defaults to the last id. */
   setSelection(ids: string[], primary?: string | null): void;
   /** Ctrl+click: adds or removes one clip. */
@@ -97,13 +102,20 @@ interface EditorState {
   duplicateClips(ids: string[]): string[];
   setTransition(clipId: string, transition: Transition | undefined): void;
   setTransitionAll(transition: Transition | undefined): void;
+  /** Transition from black at the start of the video, or to black at its end (undefined removes it). */
+  setEdgeTransition(edge: 'intro' | 'outro', transition: Transition | undefined): void;
+  /** Which start/end transition the Transitions panel's tiles apply to (set by clicking it on the timeline). */
+  transitionEdge: 'intro' | 'outro' | null;
+  setTransitionEdge(edge: 'intro' | 'outro' | null): void;
+  /** Mutes or unmutes the clips' own sound, in one undo step. */
+  setClipsMuted(ids: string[], muted: boolean): void;
 
-  addEffect(clipId: string, type: string): void;
-  setEffectParam(clipId: string, effectId: string, key: string, value: ParamValue): void;
-  toggleEffect(clipId: string, effectId: string): void;
-  removeEffect(clipId: string, effectId: string): void;
-  moveEffect(clipId: string, effectId: string, toIndex: number): void;
-  resetEffect(clipId: string, effectId: string): void;
+  addEffect(clipId: string | null, type: string): void;
+  setEffectParam(clipId: string | null, effectId: string, key: string, value: ParamValue): void;
+  toggleEffect(clipId: string | null, effectId: string): void;
+  removeEffect(clipId: string | null, effectId: string): void;
+  moveEffect(clipId: string | null, effectId: string, toIndex: number): void;
+  resetEffect(clipId: string | null, effectId: string): void;
   /** Copies one clip's effect stack onto every other clip. */
   applyEffectsToAll(clipId: string): void;
 
@@ -147,7 +159,7 @@ export const useEditor = create<EditorState>((set, get) => {
   /** Selection state for these ids (primary: `primary` if given and selected, else the last). */
   const selection = (ids: string[], primary?: string | null) => {
     const unique = [...new Set(ids)];
-    return { selectedClipIds: unique, selectedClipId: primary && unique.includes(primary) ? primary : unique[unique.length - 1] ?? null };
+    return { selectedClipIds: unique, selectedClipId: primary && unique.includes(primary) ? primary : unique[unique.length - 1] ?? null, effectsLayerSelected: false };
   };
   /** Drops clips that no longer exist from the selection. */
   const pruneSelection = () => {
@@ -157,6 +169,10 @@ export const useEditor = create<EditorState>((set, get) => {
   };
   const mapClip = (id: string, fn: (clip: VideoClip, project: Project) => VideoClip, mergeKey?: string) =>
     commit((project) => ({ ...project, clips: project.clips.map((clip) => (clip.id === id ? fn(clip, project) : clip)) }), mergeKey);
+  const mapEffects = (clipId: string | null, fn: (effects: EffectInstance[]) => EffectInstance[], mergeKey?: string) => {
+    if (clipId === null) commit((project) => ({ ...project, effects: fn(project.effects) }), mergeKey);
+    else mapClip(clipId, (clip) => ({ ...clip, effects: fn(clip.effects) }), mergeKey);
+  };
 
   const initial = emptyProject();
   return {
@@ -167,6 +183,7 @@ export const useEditor = create<EditorState>((set, get) => {
     future: [],
     selectedClipId: null,
     selectedClipIds: [],
+    effectsLayerSelected: false,
     panel: 'media',
     panelOpen: true,
     zoom: 40,
@@ -176,7 +193,8 @@ export const useEditor = create<EditorState>((set, get) => {
     newProject: () => { const project = emptyProject(); set({ project, savedProject: project, projectPath: null, past: [], future: [], ...selection([]) }); },
     markSaved: (path) => set((s) => ({ savedProject: s.project, projectPath: path ?? s.projectPath })),
     setPanelOpen: (panelOpen) => set({ panelOpen }),
-    selectClip: (id) => set(selection(id ? [id] : [])),
+    selectClip: (id) => set({ ...selection(id ? [id] : []), transitionEdge: null }),
+    selectEffectsLayer: () => set({ ...selection([]), effectsLayerSelected: true, transitionEdge: null }),
     setSelection: (ids, primary) => set(selection(ids, primary)),
     toggleClipSelection: (id) => {
       const { selectedClipIds } = get();
@@ -322,34 +340,39 @@ export const useEditor = create<EditorState>((set, get) => {
     },
     updateClip: (id, patch) => mapClip(id, (clip) => ({ ...clip, ...patch }), `clip:${id}:${Object.keys(patch).join()}`),
     setTransition: (clipId, transition) => mapClip(clipId, (clip) => ({ ...clip, transitionIn: transition }), transition ? `tr:${clipId}:${transition.type}` : undefined),
+    setEdgeTransition: (edge, transition) => commit((p) => ({ ...p, [edge]: transition && { ...transition } }), transition ? `edge:${edge}:${transition.type}` : undefined),
+    transitionEdge: null,
+    setTransitionEdge: (transitionEdge) => set({ transitionEdge }),
+    setClipsMuted: (ids, muted) => commit((p) => {
+      if (!p.clips.some((clip) => ids.includes(clip.id) && !!clip.muted !== muted)) return p;
+      return { ...p, clips: p.clips.map((clip) => (ids.includes(clip.id) ? { ...clip, muted } : clip)) };
+    }),
     setTransitionAll: (transition) => commit((p) => ({
       ...p, clips: p.clips.map((clip, index) => (index === 0 ? clip : { ...clip, transitionIn: transition && { ...transition } })),
     })),
 
-    addEffect: (clipId, type) => mapClip(clipId, (clip) => ({ ...clip, effects: [...clip.effects, makeEffect(type, {}, newId('fx'))] })),
-    setEffectParam: (clipId, effectId, key, value) => mapClip(clipId, (clip) => ({
-      ...clip,
-      effects: clip.effects.map((effect) => (effect.id === effectId ? { ...effect, params: { ...effect.params, [key]: value } } : effect)),
-    }), `fx:${effectId}:${key}`),
-    toggleEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({
-      ...clip, effects: clip.effects.map((effect) => (effect.id === effectId ? { ...effect, enabled: !effect.enabled } : effect)),
-    })),
-    removeEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({ ...clip, effects: clip.effects.filter((effect) => effect.id !== effectId) })),
-    moveEffect: (clipId, effectId, toIndex) => mapClip(clipId, (clip) => {
-      const effects = [...clip.effects];
-      const from = effects.findIndex((effect) => effect.id === effectId);
-      if (from < 0) return clip;
-      const [effect] = effects.splice(from, 1);
-      effects.splice(Math.max(0, Math.min(effects.length, toIndex)), 0, effect);
-      return { ...clip, effects };
+    addEffect: (clipId, type) => mapEffects(clipId, (effects) => [...effects, makeEffect(type, {}, newId('fx'))]),
+    setEffectParam: (clipId, effectId, key, value) => mapEffects(clipId, (effects) =>
+      effects.map((effect) => (effect.id === effectId ? { ...effect, params: { ...effect.params, [key]: value } } : effect)),
+    `fx:${effectId}:${key}`),
+    toggleEffect: (clipId, effectId) => mapEffects(clipId, (effects) =>
+      effects.map((effect) => (effect.id === effectId ? { ...effect, enabled: !effect.enabled } : effect)),
+    ),
+    removeEffect: (clipId, effectId) => mapEffects(clipId, (effects) => effects.filter((effect) => effect.id !== effectId)),
+    moveEffect: (clipId, effectId, toIndex) => mapEffects(clipId, (effects) => {
+      const next = [...effects];
+      const from = next.findIndex((effect) => effect.id === effectId);
+      if (from < 0) return effects;
+      const [effect] = next.splice(from, 1);
+      next.splice(Math.max(0, Math.min(next.length, toIndex)), 0, effect);
+      return next;
     }),
-    resetEffect: (clipId, effectId) => mapClip(clipId, (clip) => ({
-      ...clip,
-      effects: clip.effects.map((effect) => {
+    resetEffect: (clipId, effectId) => mapEffects(clipId, (effects) =>
+      effects.map((effect) => {
         const def = getEffect(effect.type);
         return effect.id === effectId && def ? { ...effect, params: defaultParams(def.params) } : effect;
       }),
-    })),
+    ),
     applyEffectsToAll: (clipId) => commit((p) => {
       const source = p.clips.find((clip) => clip.id === clipId);
       if (!source) return p;

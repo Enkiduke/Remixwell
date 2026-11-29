@@ -209,13 +209,17 @@ function EffectsPanel() {
 function TransitionsPanel() {
   const clips = useEditor((s) => s.project.clips);
   const selected = useEditor((s) => s.selectedClipId);
-  const { setTransition, setTransitionAll } = useEditor.getState();
+  const { setTransition, setTransitionAll, setEdgeTransition, setTransitionEdge } = useEditor.getState();
+  const edge = useEditor((s) => s.transitionEdge);
+  const intro = useEditor((s) => s.project.intro);
+  const outro = useEditor((s) => s.project.outro);
   const [duration, setDuration] = useState(DEFAULT_TRANSITION_DURATION);
   const selectedIndex = clips.findIndex((c) => c.id === selected);
   // Clicking applies to the cut before the selected clip (or after it, when the first clip is selected).
   const targetIndex = selectedIndex > 0 ? selectedIndex : selectedIndex === 0 && clips.length > 1 ? 1 : -1;
 
   const apply = (type: TransitionType) => {
+    if (edge) { setEdgeTransition(edge, { type, duration }); return; }
     if (clips.length < 2) { toast('Add at least two clips to use transitions'); return; }
     if (targetIndex < 0) { toast('Select a clip, or drag the transition onto a cut between clips'); return; }
     setTransition(clips[targetIndex].id, { type, duration });
@@ -223,7 +227,14 @@ function TransitionsPanel() {
 
   return (
     <>
-      <p className="hint">Drag a transition onto the join between two clips, or select a clip and click one.</p>
+      <p className="hint">Drag a transition onto the join between two clips, or onto the start or end of the video. Or select a clip and click one.</p>
+      {edge && (
+        <div className="edge-target">
+          Applies to the <b>{edge === 'intro' ? 'start of the video (from black)' : 'end of the video (to black)'}</b>
+          {(edge === 'intro' ? intro : outro) && <Button size="small" appearance="subtle" onClick={() => setEdgeTransition(edge, undefined)}>Remove</Button>}
+          <Button size="small" appearance="subtle" onClick={() => setTransitionEdge(null)}>Done</Button>
+        </div>
+      )}
       <div className="field">
         <span className="label">Duration: {duration.toFixed(1)}s</span>
         <input type="range" min={0.2} max={3} step={0.1} value={duration} onChange={(e) => setDuration(Number(e.target.value))} style={{ width: '100%', accentColor: 'var(--accent)' }} />
@@ -231,6 +242,9 @@ function TransitionsPanel() {
       <div className="row" style={{ marginBottom: 6 }}>
         <Button size="small" disabled={clips.length < 2} onClick={() => setTransitionAll({ type: 'crossfade', duration })}>Cross fade all cuts</Button>
         <Button size="small" appearance="subtle" disabled={clips.length < 2} onClick={() => setTransitionAll(undefined)}>Remove all</Button>
+      </div>
+      <div className="row" style={{ marginBottom: 6 }}>
+        <Button size="small" disabled={!clips.length} onClick={() => { setEdgeTransition('intro', { type: 'crossfade', duration }); setEdgeTransition('outro', { type: 'crossfade', duration }); }}>Fade in at start and out at end</Button>
       </div>
       {(['Fades', 'Wipes & slides', 'Stylish'] as const).map((group) => (
         <div key={group}>

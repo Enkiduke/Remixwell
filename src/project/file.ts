@@ -41,6 +41,7 @@ export function parseProjectFile(json: string): { project: Project; mastering: u
     settings: { ...base.settings, ...raw.settings },
     assets: (raw.assets ?? []).map((asset) => ({ ...asset, url: '' })),
     clips: (raw.clips ?? []).map((clip) => ({ ...clip, transform: { ...DEFAULT_TRANSFORM, ...clip.transform }, effects: normalizeStack(clip.effects) })),
+    effects: normalizeStack(raw.effects),
     lyricStyle: { ...DEFAULT_LYRIC_STYLE, ...raw.lyricStyle },
     fonts: raw.fonts ?? [],
     lyrics: raw.lyrics ?? null,

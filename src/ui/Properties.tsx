@@ -6,7 +6,7 @@ import type { EffectInstance, ParamDef, ParamValue } from '../effects/types';
 import { selectSelectedClip, useEditor } from '../project/store';
 import { formatTime } from '../project/timeline';
 import { TRANSITIONS } from '../project/transitions';
-import type { ClipTransform, MotionPreset, VideoClip } from '../project/types';
+import type { ClipTransform, MotionPreset, Transition, VideoClip } from '../project/types';
 import { DEFAULT_CLIP_VOLUME, MAX_CLIP_VOLUME } from '../audio/clipAudio';
 import { BalanceSlider } from './AudioPanel';
 import { Slider, Toggle } from './controls';
@@ -199,10 +199,32 @@ function ClipAudio({ clip }: { clip: VideoClip }) {
   );
 }
 
+function TransitionPicker({ title, value, onChange }: { title: string; value: Transition | undefined; onChange: (t: Transition | undefined) => void }) {
+  return (
+    <>
+      <div className="section-title">{title}</div>
+      <div className="chip-grid">
+        <button className={`chip${!value ? ' on' : ''}`} onClick={() => onChange(undefined)}>None</button>
+        {TRANSITIONS.map((t) => (
+          <button key={t.type} className={`chip${value?.type === t.type ? ' on' : ''}`}
+            onClick={() => onChange({ type: t.type, duration: value?.duration ?? 1 })}>{t.label}</button>
+        ))}
+      </div>
+      {value && (
+        <Slider label="Transition length" value={value.duration} min={0.2} max={3} step={0.1}
+          onChange={(v) => onChange({ ...value, duration: v })} format={(v) => `${v.toFixed(1)}s`} />
+      )}
+    </>
+  );
+}
+
 function ClipSettings({ clip }: { clip: VideoClip }) {
   const asset = useEditor((s) => s.project.assets.find((a) => a.id === clip.assetId));
   const index = useEditor((s) => s.project.clips.findIndex((c) => c.id === clip.id));
-  const { setClipDuration, setTransition, removeClip } = useEditor.getState();
+  const count = useEditor((s) => s.project.clips.length);
+  const intro = useEditor((s) => s.project.intro);
+  const outro = useEditor((s) => s.project.outro);
+  const { setClipDuration, setTransition, setEdgeTransition, removeClip } = useEditor.getState();
   const isVideo = asset?.kind === 'video';
   const maxLen = isVideo ? asset!.duration - clip.inPoint : 120;
   return (
@@ -211,22 +233,10 @@ function ClipSettings({ clip }: { clip: VideoClip }) {
       <Slider label="Duration" value={clip.duration} min={0.25} max={Math.max(0.25, maxLen)} step={0.05} onChange={(v) => setClipDuration(clip.id, v)} format={(v) => `${v.toFixed(2)}s`} />
       {isVideo && <p className="hint">Trimmed from {formatTime(clip.inPoint, true)}. Drag the clip's edges on the timeline to trim.</p>}
       {isVideo && <ClipAudio clip={clip} />}
-      {index > 0 && (
-        <>
-          <div className="section-title">Transition in</div>
-          <div className="chip-grid">
-            <button className={`chip${!clip.transitionIn ? ' on' : ''}`} onClick={() => setTransition(clip.id, undefined)}>None</button>
-            {TRANSITIONS.map((t) => (
-              <button key={t.type} className={`chip${clip.transitionIn?.type === t.type ? ' on' : ''}`}
-                onClick={() => setTransition(clip.id, { type: t.type, duration: clip.transitionIn?.duration ?? 1 })}>{t.label}</button>
-            ))}
-          </div>
-          {clip.transitionIn && (
-            <Slider label="Transition length" value={clip.transitionIn.duration} min={0.2} max={3} step={0.1}
-              onChange={(v) => setTransition(clip.id, { ...clip.transitionIn!, duration: v })} format={(v) => `${v.toFixed(1)}s`} />
-          )}
-        </>
-      )}
+      {index > 0
+        ? <TransitionPicker title="Transition in" value={clip.transitionIn} onChange={(t) => setTransition(clip.id, t)} />
+        : <TransitionPicker title="Start of the video (from black)" value={intro} onChange={(t) => setEdgeTransition('intro', t)} />}
+      {index === count - 1 && <TransitionPicker title="End of the video (to black)" value={outro} onChange={(t) => setEdgeTransition('outro', t)} />}
       <div style={{ marginTop: 16 }}>
         <Button appearance="subtle" icon={<Delete24Regular />} onClick={() => removeClip(clip.id)}>Delete clip</Button>
       </div>

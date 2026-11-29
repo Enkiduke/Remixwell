@@ -1,12 +1,12 @@
 import { EMPTY_AUDIO_FEATURE, sampleSmoothedAudioFeatures } from '../audio/SceneAudioAnalysis';
 import { LyricsRenderer } from '../lyrics/LyricsRenderer';
-import { layersAt, placeClips } from '../project/timeline';
+import { effectiveTransitionDuration, layersAt, placeClips, sourceTimeAt, transitionSpans } from '../project/timeline';
 import type { MediaAsset, PlacedClip, Project } from '../project/types';
 import type { AudioFeatureSet, LyricsData, LyricStyle } from '../types';
 import { desktop, mediaUrl } from '../platform/desktop';
 import { clipAudioPlan, segmentGainAt, type ClipAudioSegment } from '../audio/clipAudio';
 import { ClipDecoder } from './ClipDecoder';
-import { GpuPipeline, type ClipRender } from './gpu/GpuPipeline';
+import { GpuPipeline, type ClipRender, type GlobalEffectsRender } from './gpu/GpuPipeline';
 
 export interface FrameExtras {
   features?: AudioFeatureSet;
@@ -32,10 +32,15 @@ function hashSeed(text: string) {
   return h >>> 0;
 }
 
+const PROJECT_EFFECTS_SEED = hashSeed('remixwell:project-effects');
+
 /**
  * Turns a project + time into pixels. Owns one GPU pipeline, one <video> element per video clip (so a transition
  * between two clips of the same file still has two independent playheads), the decoded images, and the lyric layer.
  */
+/** How far ahead (seconds) the preview loads the next clips' videos. */
+const PRELOAD_SECONDS = 3;
+
 export class Compositor {
   readonly pipeline: GpuPipeline;
   private project: Project | null = null;
@@ -183,7 +188,7 @@ export class Compositor {
   }
 
   /** Keeps a clip's <video> at the right source time: playing in step while the transport plays, seeked while paused. */
-  private syncVideo(video: HTMLVideoElement, target: number, frozen: boolean, playing: boolean) {
+  private syncVideo(video: HTMLVideoElement, target: number, frozen: boolean, playing: boolean, speed = 1) {
     if (video.readyState < 1) return;
     if (playing && !frozen) {
       // Start in step; once running, jump only for real drift and otherwise pull it in by easing the playback rate
@@ -200,7 +205,7 @@ export class Compositor {
           video.dataset.starting = '1';
           void once(video, 'seeked', 2000).then(() => { delete video.dataset.starting; });
         } else {
-          const rate = Math.abs(drift) > 0.015 ? 1 - Math.max(-0.08, Math.min(0.08, drift)) : 1;
+          const rate = speed * (Math.abs(drift) > 0.015 ? 1 - Math.max(-0.08, Math.min(0.08, drift)) : 1);
           if (Math.abs(video.playbackRate - rate) > 0.005) video.playbackRate = rate;
         }
       }
@@ -211,13 +216,14 @@ export class Compositor {
     }
   }
 
-  /** Source time for a video clip at `clipTime`; outside the clip (in a transition) it holds the edge frame. */
+  /**
+   * Source time for a video clip at `clipTime`, and its playback rate there. In a transition it uses footage beyond
+   * the trim, or slow motion where the file has none (see sourceTimeAt); `frozen` only at the very end of the file.
+   */
   private videoTarget(placed: PlacedClip, asset: MediaAsset, clipTime: number) {
-    const { clip } = placed;
-    const end = Math.min(asset.duration, clip.inPoint + clip.duration) - FROZEN_EPSILON;
-    const raw = clip.inPoint + clipTime;
-    const target = Math.max(clip.inPoint, Math.min(end, raw));
-    return { target, frozen: raw !== target };
+    const spans = transitionSpans(this.placed, placed.index);
+    const { time, rate } = sourceTimeAt(placed.clip, asset.duration, clipTime, spans);
+    return { target: time, rate, frozen: time >= asset.duration - FROZEN_EPSILON };
   }
 
   /**
@@ -225,7 +231,7 @@ export class Compositor {
    * frame, so a following `render(time, false)` is frame-accurate.
    */
   async prepare(time: number): Promise<void> {
-    const layers = layersAt(this.placed, time);
+    const layers = layersAt(this.placed, time, this.edges());
     const parts: Array<[PlacedClip, number]> = layers.kind === 'single' ? [[layers.clip, layers.clipTime]]
       : layers.kind === 'transition' ? [[layers.from, layers.fromTime], [layers.to, layers.toTime]] : [];
     await Promise.all(parts.map(async ([placed, clipTime]) => {
@@ -292,7 +298,9 @@ export class Compositor {
     let pending = this.decoders.get(clip.id);
     if (!pending) {
       const end = Math.min(asset.duration, clip.inPoint + clip.duration);
-      pending = this.openDecoder(asset, clip.inPoint, end).catch((error) => {
+      // Including the footage either side that transitions may show (see sourceTimeAt).
+      const spans = transitionSpans(this.placed, placed.index);
+      pending = this.openDecoder(asset, Math.max(0, clip.inPoint - spans.into / 2), Math.min(asset.duration, end + spans.out / 2)).catch((error) => {
         console.warn('[export] sequential decode unavailable, seeking instead', error);
         return null;
       });
@@ -331,9 +339,11 @@ export class Compositor {
       mediaKey = this.textureKeys.get(clip.id) ?? this.textureKeys.set(clip.id, {}).get(clip.id);
     } else if (asset?.kind === 'video') {
       const video = this.video(clip.id, asset);
-      const { target, frozen } = this.videoTarget(placed, asset, clipTime);
-      this.syncVideo(video, target, frozen, playing);
-      if (video.readyState >= 2) { media = video; stamp = video.currentTime; }
+      const { target, frozen, rate } = this.videoTarget(placed, asset, clipTime);
+      this.syncVideo(video, target, frozen, playing, rate);
+      // Keyed by the element, so while it seeks or (re)starts the pipeline keeps showing its last frame.
+      mediaKey = video;
+      if (video.readyState >= 2 && !video.seeking) { media = video; stamp = video.currentTime; }
     }
     return {
       media,
@@ -349,26 +359,49 @@ export class Compositor {
     };
   }
 
+  private globalEffectsInput(time: number, extras: FrameExtras): GlobalEffectsRender {
+    return {
+      effects: this.project!.effects,
+      time,
+      audio: extras.features ? sampleSmoothedAudioFeatures(extras.features, time, 0.08) : EMPTY_AUDIO_FEATURE,
+      seed: PROJECT_EFFECTS_SEED,
+    };
+  }
+
   /**
    * Draws the frame at `time`. `playing` lets video elements free-run instead of seeking every frame. With
    * `encodeBits` the frame is packed for the encoder (see GpuPipeline.encode) instead of drawn to the canvas.
    */
   render(time: number, playing: boolean, extras: FrameExtras = {}, encodeBits?: 8 | 10) {
     if (!this.project || this.pipeline.lost) return;
-    const layers = layersAt(this.placed, time);
+    const layers = layersAt(this.placed, time, this.edges());
     const active = new Set<string>();
     let source: 'slot0' | 'transition' | 'black' = 'black';
-    if (layers.kind === 'single') {
+    const globalFx = this.globalEffectsInput(time, extras);
+    if (layers.kind === 'single' && layers.fade) {
+      // Start or end of the video: apply global effects to the clip before fading against black.
+      active.add(layers.clip.clip.id);
+      const into = layers.fade.edge === 'in';
+      const clipSlot = into ? 1 : 0;
+      this.pipeline.renderClip(clipSlot, this.clipInput(layers.clip, layers.clipTime, playing, extras, time));
+      this.pipeline.applyEffects(clipSlot, globalFx);
+      this.pipeline.renderBlack(into ? 0 : 1);
+      this.pipeline.transition(layers.fade.transition.type, layers.fade.progress, hashSeed(layers.clip.clip.id + layers.fade.edge));
+      source = 'transition';
+    } else if (layers.kind === 'single') {
       active.add(layers.clip.clip.id);
       this.pipeline.renderClip(0, this.clipInput(layers.clip, layers.clipTime, playing, extras, time));
+      this.pipeline.applyEffects(0, globalFx);
       source = 'slot0';
     } else if (layers.kind === 'transition') {
       active.add(layers.from.clip.id).add(layers.to.clip.id);
       this.pipeline.renderClip(0, this.clipInput(layers.from, layers.fromTime, playing, extras, time));
       this.pipeline.renderClip(1, this.clipInput(layers.to, layers.toTime, playing, extras, time));
       this.pipeline.transition(layers.transition.type, layers.progress, hashSeed(layers.to.clip.id));
+      this.pipeline.applyEffects('transition', globalFx);
       source = 'transition';
     }
+    if (!encodeBits) this.preloadUpcoming(time, active);
     for (const [id, video] of this.videos) if (!active.has(id) && !video.paused) video.pause();
     if (this.clipGains.size > 0) this.updateClipAudio(time, playing);
 
@@ -379,6 +412,31 @@ export class Compositor {
     }
     if (encodeBits) this.pipeline.encode(source, overlay, encodeBits);
     else this.pipeline.output(source, overlay);
+  }
+
+  /**
+   * Preview: loads the <video> of each clip that comes on screen within the next few seconds and parks it on its
+   * first frame, so a transition or cut into it has a picture straight away instead of black while it loads.
+   */
+  private preloadUpcoming(time: number, active: Set<string>) {
+    for (const placed of this.placed) {
+      const lead = placed.start - effectiveTransitionDuration(placed.clip.transitionIn, this.placed[placed.index - 1]?.clip, placed.clip) / 2;
+      if (lead <= time || lead - time > PRELOAD_SECONDS) continue;
+      if (active.has(placed.clip.id)) continue;
+      const asset = this.asset(placed.clip.assetId);
+      if (asset?.kind === 'image') { this.image(asset); continue; }
+      if (asset?.kind !== 'video' || asset.missing) continue;
+      const video = this.video(placed.clip.id, asset);
+      // Parked on the first frame the clip shows: half a transition before its start when it has one.
+      const { target } = this.videoTarget(placed, asset, lead - placed.start);
+      if (video.readyState >= 1 && !video.seeking && Math.abs(video.currentTime - target) > 1 / 240) video.currentTime = target;
+      // Upload the parked frame once it's there, so the texture is ready before the clip is drawn.
+      if (video.readyState >= 2 && !video.seeking) this.pipeline.warm(video, video.currentTime);
+    }
+  }
+
+  private edges() {
+    return { intro: this.project?.intro, outro: this.project?.outro };
   }
 
   pauseAll() {
