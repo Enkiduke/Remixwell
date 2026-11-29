@@ -17,12 +17,13 @@ import { cmdOpen, cmdSave } from './fileCommands';
 export function App() {
   const panelOpen = useEditor((s) => s.panelOpen);
   const audioAssetId = useEditor((s) => s.project.audio?.assetId ?? null);
+  const audioUrl = useEditor((s) => s.project.assets.find((a) => a.id === s.project.audio?.assetId)?.url ?? null);
 
-  // Load the song into the transport whenever the audio track changes.
+  // Load the song into the transport whenever the audio track changes (or its file is relinked).
   useEffect(() => {
     void player.setAudioFile(audioAssetId ? assetFiles.get(audioAssetId) ?? null : null)
       .then(() => songLoaded(audioAssetId ? player.audio.originalAudioBuffer : null));
-  }, [audioAssetId]);
+  }, [audioAssetId, audioUrl]);
 
   // Load the lyric font when it changes; the canvas can only draw it once the browser has it.
   const fontFamily = useEditor((s) => s.project.lyricStyle.typography.fontFamily);

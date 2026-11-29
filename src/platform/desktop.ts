@@ -1,7 +1,8 @@
 /** The desktop bridge exposed by electron/preload.cjs. Absent when the UI runs in a plain browser. */
 export interface EncoderInfo { id: string; label: string; kind: 'cpu' | 'gpu' }
 export interface ProbeResult { ffmpeg: string | null; version: string | null; encoders: EncoderInfo[] }
-export type ExportQuality = 'best' | 'high' | 'small';
+/** 'lossless' is for the self-test's frame-by-frame comparisons (x264 only, not offered in the UI). */
+export type ExportQuality = 'best' | 'high' | 'small' | 'lossless';
 export interface ExportStartOptions {
   outputPath: string;
   width: number;
@@ -21,6 +22,8 @@ interface DesktopBridge {
   selfTest: string | null;
   pathForFile(file: File): string | null;
   fileExists(path: string): Promise<boolean>;
+  /** File picker for a missing media file ("Locate…"). Null if cancelled. */
+  locateFile(args: { name: string; kind: string; lastPath?: string }): Promise<string | null>;
   export: {
     probe(): Promise<ProbeResult>;
     choose(defaultName: string): Promise<string | null>;
@@ -36,6 +39,8 @@ interface DesktopBridge {
   project: {
     save(args: { json: string; filePath?: string | null; name: string }): Promise<string | null>;
     open(): Promise<{ filePath: string; json: string } | null>;
+    /** Reads a .remixwell file by path (no dialog). */
+    read(filePath: string): Promise<{ filePath: string; json: string }>;
   };
   reveal(path: string): Promise<void>;
   openPath(path: string): Promise<string>;

@@ -93,10 +93,16 @@ Everything above was tested with generated media. These checks may turn up bugs 
      fps at 90°, plus an unrotated portrait clip). All decode in order, same orientation as the seeking path (which
      uses the preview's `<video>` upload): 180° and unrotated are mostly bit-exact; 90°/270° are 46–48 dB PSNR,
      SSIM ≥ 0.989 (about one code level). The 50 s test project exported in 37 s instead of 240 s.
-3. **Relink missing media.** Projects flag files that moved, but there's no way to fix them.
+3. [x] **Relink missing media.** Projects flag files that moved, but there's no way to fix them.
    - Add a "Locate…" action on missing assets.
    - Bonus: once one file is relinked, search the same folder for the other missing files.
    - Done when a project whose media folder was moved can be fully restored from the UI.
+   - Done 2026-11-28: a Locate… button on missing media (a file picker that starts at the old name, filtered to the
+     kind). Relinking re-reads the file and then finds every other missing file of the same name in the new folder.
+     Opening a project with missing files switches to Media and says what to do. Checked with the self-test's `relink`
+     phase: a project whose media folder (photo, two clips, MOV, song) was renamed opened with 5/5 missing; one Locate
+     relinked all 5, the song reloaded, and the project mastered, exported, saved and reopened with nothing missing.
+     Not checked by hand: the native file picker and how the button looks in the desktop app.
 4. **Bundle ffmpeg.** Today export finds ffmpeg on PATH (`C:\Users\Casey\ffmpeg`, a 2020-11 build).
    - Put a current build in `vendor/ffmpeg/ffmpeg.exe` so `npm run dist` ships it, then re-check the encoder probe
      with it. A newer build may also bring AV1 NVENC (not on RTX 20xx) and faster x264/x265.
@@ -127,6 +133,9 @@ building.
 - **Faster frame hand-off to ffmpeg.** Sending a frame costs about 7 ms on the page's main thread, through IPC copies.
   Use a MessagePort, or a utility process that owns ffmpeg. This only pays off for NVENC above about 60 fps; x264 is
   the limit otherwise.
+- **Photos aren't bit-exact between runs:** with `"quality":"lossless"`, two exports of the same project with a large
+  photo (5504×3072 JPEG) differ by ±1–2 code levels in a few to a few hundred pixels on some frames; video-only
+  projects are identical. Decoding the photo as an ImageBitmap didn't change it. Likely GPU-side; harmless to the eye.
 - **VP9 upload rounding:** WebCodecs VP9 frames can differ by about one level between runs (H.264 is exact). Look at
   converting NV12 in our own shader if exact repeatability ever matters.
 - **4K export check:** run the self-test at `res: "2160"` with x265 10-bit, and check memory use (the send queue is

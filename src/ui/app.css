@@ -119,6 +119,12 @@ input, textarea { user-select: text; }
   background: var(--accent); color: #fff; display: none; align-items: center; justify-content: center; cursor: pointer;
 }
 .media-item:hover .add { display: flex; }
+.media-thumb .locate {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-size: 12px;
+  cursor: pointer; white-space: nowrap;
+}
+.media-thumb .locate:hover { filter: brightness(1.15); }
 .media-thumb.audio { display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #3b2a8f, #5a2fd6); }
 .media-name { font-size: 11px; color: var(--text-2); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

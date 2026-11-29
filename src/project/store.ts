@@ -59,6 +59,8 @@ interface EditorState {
   setResolution(width: number, height: number): void;
 
   addAssets(assets: MediaAsset[]): void;
+  /** Swaps in new versions of existing assets (same ids), e.g. relinked files. */
+  replaceAssets(assets: MediaAsset[]): void;
   removeAsset(id: string): void;
   /** Appends (or inserts) a clip of the asset; audio assets become the song instead. */
   addToTimeline(assetId: string, index?: number): void;
@@ -154,6 +156,7 @@ export const useEditor = create<EditorState>((set, get) => {
     setResolution: (width, height) => commit((p) => ({ ...p, settings: { ...p.settings, width, height } })),
 
     addAssets: (assets) => commit((p) => ({ ...p, assets: [...p.assets, ...assets] })),
+    replaceAssets: (assets) => commit((p) => ({ ...p, assets: p.assets.map((a) => assets.find((b) => b.id === a.id) ?? a) })),
     removeAsset: (id) => {
       commit((p) => ({
         ...p,

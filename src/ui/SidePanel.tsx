@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from '@fluentui/react-components';
-import { Add24Regular, Dismiss16Regular, MusicNote224Filled, Search20Regular } from '@fluentui/react-icons';
+import { Add24Regular, Dismiss16Regular, FolderSearch20Regular, MusicNote224Filled, Search20Regular } from '@fluentui/react-icons';
 import { EFFECTS, EFFECT_CATEGORIES } from '../effects/registry';
+import { relinkAsset } from '../project/file';
 import { ACCEPT, importFiles } from '../project/media';
+import { desktop } from '../platform/desktop';
 import { selectSelectedClip, useEditor } from '../project/store';
 import { formatTime } from '../project/timeline';
 import { DND, TRANSITIONS } from '../project/transitions';
@@ -76,10 +78,36 @@ function MediaPanel() {
       ) : (
         <>
           <div className="section-title">{assets.length} item{assets.length === 1 ? '' : 's'}</div>
+          <MissingNote />
           <div className="media-grid">{assets.map((asset) => <MediaItem key={asset.id} asset={asset} />)}</div>
         </>
       )}
     </>
+  );
+}
+
+/** Picks the moved file for a missing asset; other missing files in that folder are relinked with it. */
+export async function locateAsset(asset: MediaAsset) {
+  if (!desktop) return;
+  const path = await desktop.locateFile({ name: asset.name, kind: asset.kind, lastPath: asset.path });
+  if (!path) return;
+  try {
+    const names = await relinkAsset(asset.id, path);
+    const still = useEditor.getState().project.assets.filter((a) => a.missing).length;
+    toast(`Relinked ${names.length === 1 ? names[0] : `${names.length} files`}${still ? `. ${still} still missing.` : '. Nothing is missing now.'}`);
+  } catch (error) {
+    toast((error as Error).message);
+  }
+}
+
+function MissingNote() {
+  const missing = useEditor((s) => s.project.assets.filter((a) => a.missing).length);
+  if (!missing) return null;
+  return (
+    <p className="hint" style={{ color: 'var(--danger)' }}>
+      {missing} file{missing === 1 ? ' is' : 's are'} missing (moved or renamed).
+      {desktop ? ' Click Locate… on one; others in the same folder are found with it.' : ' Locate them in the desktop app.'}
+    </p>
   );
 }
 
@@ -96,6 +124,11 @@ function MediaItem({ asset }: { asset: MediaAsset }) {
         {asset.kind === 'audio' ? <MusicNote224Filled fontSize={32} /> : <img src={asset.thumbnail} alt="" draggable={false} />}
         {asset.kind !== 'image' && <span className="badge">{formatTime(asset.duration)}</span>}
         {asset.missing && <span className="badge" style={{ left: 'auto', right: 4, top: 4, bottom: 'auto', background: 'var(--danger)' }}>Missing</span>}
+        {asset.missing && desktop && (
+          <button className="locate" title={`Find ${asset.name} on this PC`} onClick={() => void locateAsset(asset)}>
+            <FolderSearch20Regular fontSize={16} /> Locate…
+          </button>
+        )}
         {isSong && <span className="badge" style={{ left: 'auto', right: 4, background: 'var(--accent)' }}>On timeline</span>}
         <button className="add" title="Add to timeline" onClick={() => addToTimeline(asset.id)}><Add24Regular fontSize={16} /></button>
       </div>

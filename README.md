@@ -29,7 +29,10 @@ For repeatable runs (e.g. to compare exports frame by frame), `REMIXWELL_SELFTES
 For your own footage, `"media":{"files":["….jpg","….mp4","….mov","….wav"]}` puts every photo and clip on the timeline
 in order and uses the audio file as the song. More options: `"edits":true` (second clip at 50% volume, third trimmed,
 fourth split: a clip-audio check), `"audioBalance":-1..1`, and `"checks":true` (also cancels a second export part-way
-and checks its file is deleted, then reopens the saved project and checks it relinks with its mastering settings).
+and checks its file is deleted, then reopens the saved project and checks it relinks with its mastering settings),
+`"relink":{"project":"….remixwell","locate":"…"}` (opens a project whose media folder was moved, expects every file
+missing, locates one at the given path and expects the rest to be found with it, then exports), and
+`"quality":"lossless"` (x264 at QP 0, so two runs can be compared exactly with `framemd5`).
 The log names each clip's decode path: "decoding in order (WebCodecs)", or "seeking instead … (reason)".
 Run it against a build (`npm run build`, then leave `VITE_DEV_SERVER_URL` unset) when editing code meanwhile: the dev
 server's hot reload restarts the test.

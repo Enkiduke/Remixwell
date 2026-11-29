@@ -19,7 +19,8 @@ export async function cmdOpen() {
     const missing = await openProject();
     if (missing === null) return;
     player.seek(0);
-    toast(missing.length ? `Opened. Missing files: ${missing.join(', ')}` : 'Project opened', missing.length ? 8000 : 3000);
+    if (missing.length) useEditor.getState().setPanel('media');
+    toast(missing.length ? `Opened. Missing files: ${missing.join(', ')}. Use Locate… in Media to find them.` : 'Project opened', missing.length ? 8000 : 3000);
   } catch (error) { toast(`Couldn't open: ${(error as Error).message}`); }
 }
 

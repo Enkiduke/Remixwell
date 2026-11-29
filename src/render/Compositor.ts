@@ -98,10 +98,11 @@ export class Compositor {
 
   private image(asset: MediaAsset): HTMLImageElement | null {
     let img = this.images.get(asset.id);
-    if (!img) {
+    if (!img || img.dataset.url !== asset.url) {
       img = new Image();
       img.crossOrigin = 'anonymous';
       img.decoding = 'async';
+      img.dataset.url = asset.url;
       img.onload = () => this.onMediaReady?.();
       img.src = asset.url;
       this.images.set(asset.id, img);
@@ -111,7 +112,7 @@ export class Compositor {
 
   private video(clipId: string, asset: MediaAsset): HTMLVideoElement {
     let video = this.videos.get(clipId);
-    if (!video || video.dataset.asset !== asset.id) {
+    if (!video || video.dataset.asset !== asset.id || video.dataset.url !== asset.url) {
       video?.pause();
       this.dropClipAudio(clipId);
       video = document.createElement('video');
@@ -120,6 +121,7 @@ export class Compositor {
       video.playsInline = true;
       video.preload = 'auto';
       video.dataset.asset = asset.id;
+      video.dataset.url = asset.url;
       video.addEventListener('seeked', () => this.onMediaReady?.());
       video.addEventListener('loadeddata', () => this.onMediaReady?.());
       video.src = asset.url;

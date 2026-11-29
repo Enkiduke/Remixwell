@@ -59,6 +59,9 @@ function probe(resourcesPath) {
 
 /** Encoder arguments for a quality level 'best' | 'high' | 'small'. */
 function videoArgs(encoderId, quality) {
+  // Self-test only: lossless x264, so two exports can be compared frame by frame (framemd5) without the encoder's
+  // rate control spreading a one-frame difference across a whole GOP.
+  if (quality === 'lossless' && encoderId === 'x264') return ['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', '-pix_fmt', 'yuv420p'];
   const q = { best: 0, high: 1, small: 2 }[quality] ?? 0;
   switch (encoderId) {
     case 'x264': return ['-c:v', 'libx264', '-preset', ['slow', 'medium', 'medium'][q], '-crf', String([15, 18, 23][q]), '-tune', 'film', '-profile:v', 'high', '-pix_fmt', 'yuv420p'];

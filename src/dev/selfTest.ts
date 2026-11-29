@@ -2,7 +2,7 @@
 // media, masters the song, exports it through the real export path, saves the project next to it, then quits.
 import { renderMaster, useMastering } from '../mastering/controller';
 import { desktop, mediaUrl, type ExportQuality } from '../platform/desktop';
-import { openProjectFromJson, serializeProject } from '../project/file';
+import { openProjectFromJson, relinkAsset, serializeProject } from '../project/file';
 import { player } from '../player/player';
 import { useExport } from '../ui/ExportPanel';
 import { importFiles } from '../project/media';
@@ -77,6 +77,11 @@ export interface SelfTestOptions {
   seek?: boolean;
   /** Song vs clip audio (-1 song only … 1 clip audio only). */
   audioBalance?: number;
+  /**
+   * Relink check instead of building a project: open `project` (whose media folder has been moved), expect every
+   * file missing, "Locate…" one of them at `locate`, expect everything relinked, then master and export it as usual.
+   */
+  relink?: { project: string; locate: string };
   /** Also cancel a second export part-way (its file must be gone) and reopen the saved project (all media relinked). */
   checks?: boolean;
   /** With `media.files`: second clip at 50% volume, third trimmed 1.5 s at the start, fourth split at 2 s (clip audio check). */
@@ -100,42 +105,60 @@ async function importPaths(paths: string[]): Promise<MediaAsset[]> {
 export async function runSelfTest(outputPath: string, options: SelfTestOptions = {}) {
   const fail = async (message: string) => { log(`FAIL ${message}`); await desktop?.quit(); };
   try {
-    log('building media');
     const s = useEditor.getState();
-    s.rename('Self test');
-    if (options.media && 'files' in options.media) {
-      // Real media: every photo and clip in order, the audio file as the song.
-      const assets = await importPaths(options.media.files);
-      for (const a of assets) log(`imported ${a.kind} ${a.name}: ${a.width}x${a.height}${a.duration ? `, ${a.duration.toFixed(2)}s` : ''}`);
-      for (const a of assets) if (a.kind !== 'audio') s.addToTimeline(a.id);
-      const song = assets.find((a) => a.kind === 'audio');
-      if (song) s.addToTimeline(song.id);
-      if (options.edits) {
-        const cs = useEditor.getState().project.clips;
-        if (cs[1]) s.updateClip(cs[1].id, { volume: 0.5 });
-        if (cs[2]) s.trimClipStart(cs[2].id, 1.5);
-        if (cs[3]) s.splitClip(cs[3].id, 2);
-      }
-    } else if (options.media) {
-      // Repeatable run: photo, a real H.264 clip, a WebM clip, photo again.
-      const { photo, clip, webm, song } = options.media;
-      const [p, c, w, a] = await importPaths([photo, clip, webm, song]);
-      for (const id of [p.id, c.id, w.id, p.id, a.id]) s.addToTimeline(id);
+    if (options.relink) {
+      const { json, filePath } = await desktop!.project.read(options.relink.project);
+      const missing = await openProjectFromJson(json, filePath);
+      const total = useEditor.getState().project.assets.length;
+      log(`relink check: opened with ${missing.length}/${total} missing`);
+      const name = options.relink.locate.split(/[\\/]/).pop();
+      const first = useEditor.getState().project.assets.find((a) => a.missing && a.path?.split(/[\\/]/).pop() === name);
+      if (!first) return fail(`no missing asset named ${name}`);
+      const relinked = await relinkAsset(first.id, options.relink.locate);
+      const still = useEditor.getState().project.assets.filter((a) => a.missing).map((a) => a.name);
+      log(`relink check: located ${name}, relinked ${relinked.length} (${relinked.join(', ')}), still missing [${still.join(', ')}]`);
+      if (missing.length !== total || still.length) return fail('relink did not restore every file');
+      const song = useEditor.getState().project.assets.find((a) => a.id === useEditor.getState().project.audio?.assetId);
+      for (let i = 0; i < 300 && song && Math.abs(player.audio.duration - song.duration) > 0.5; i++) await new Promise((r) => setTimeout(r, 100));
+      log(`relink check: song loaded ${player.audio.duration.toFixed(2)}s`);
     } else {
-      const [photo, video, song] = await importAndAdd([await makePhoto(), await makeVideo(), makeSong(9)]);
-      for (const id of [photo.id, video.id, photo.id, song.id]) s.addToTimeline(id);
+      log('building media');
+      s.rename('Self test');
+      if (options.media && 'files' in options.media) {
+        // Real media: every photo and clip in order, the audio file as the song.
+        const assets = await importPaths(options.media.files);
+        for (const a of assets) log(`imported ${a.kind} ${a.name}: ${a.width}x${a.height}${a.duration ? `, ${a.duration.toFixed(2)}s` : ''}`);
+        for (const a of assets) if (a.kind !== 'audio') s.addToTimeline(a.id);
+        const song = assets.find((a) => a.kind === 'audio');
+        if (song) s.addToTimeline(song.id);
+        if (options.edits) {
+          const cs = useEditor.getState().project.clips;
+          if (cs[1]) s.updateClip(cs[1].id, { volume: 0.5 });
+          if (cs[2]) s.trimClipStart(cs[2].id, 1.5);
+          if (cs[3]) s.splitClip(cs[3].id, 2);
+        }
+      } else if (options.media) {
+        // Repeatable run: photo, a real H.264 clip, a WebM clip, photo again.
+        const { photo, clip, webm, song } = options.media;
+        const [p, c, w, a] = await importPaths([photo, clip, webm, song]);
+        for (const id of [p.id, c.id, w.id, p.id, a.id]) s.addToTimeline(id);
+      } else {
+        const [photo, video, song] = await importAndAdd([await makePhoto(), await makeVideo(), makeSong(9)]);
+        for (const id of [photo.id, video.id, photo.id, song.id]) s.addToTimeline(id);
+      }
+      let built = useEditor.getState().project.clips;
+      s.updateClip(built[0].id, { duration: 3, transform: { ...built[0].transform, motion: 'zoomIn' } });
+      const looks = ['crossfade', 'circle', 'slideLeft', 'dipBlack', 'wipeLeft'] as const;
+      for (let i = 1; i < built.length; i++) s.setTransition(built[i].id, { type: looks[(i - 1) % looks.length], duration: 0.8 });
+      s.addEffect(built[0].id, 'vignette');
+
+      s.setLyrics({ lines: [
+        { id: 0, startTime: 0.3, endTime: 2.8, text: 'Morning light across the floor' },
+        { id: 1, startTime: 2.8, endTime: 5.5, text: 'Missing you out loud' },
+        { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },
+      ] });
     }
-    let clips = useEditor.getState().project.clips;
-    s.updateClip(clips[0].id, { duration: 3, transform: { ...clips[0].transform, motion: 'zoomIn' } });
-    const looks = ['crossfade', 'circle', 'slideLeft', 'dipBlack', 'wipeLeft'] as const;
-    for (let i = 1; i < clips.length; i++) s.setTransition(clips[i].id, { type: looks[(i - 1) % looks.length], duration: 0.8 });
-    s.addEffect(clips[0].id, 'vignette');
-    clips = useEditor.getState().project.clips;
-    s.setLyrics({ lines: [
-      { id: 0, startTime: 0.3, endTime: 2.8, text: 'Morning light across the floor' },
-      { id: 1, startTime: 2.8, endTime: 5.5, text: 'Missing you out loud' },
-      { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },
-    ] });
+    const clips = useEditor.getState().project.clips;
     if (options.audioBalance !== undefined) s.setAudioBalance(options.audioBalance);
     log(`project: ${clips.length} clips, ${clips.map((c) => c.duration.toFixed(2)).join('+')}s`);
     let at = 0;
@@ -152,6 +175,11 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
       await renderMaster();
       const m = useMastering.getState();
       log(`master: ${m.renderState.status} in ${m.analysis.inputLufs?.toFixed(1)} → out ${m.analysis.outputLufs?.toFixed(1)} LUFS`);
+      // Checksums, so two runs can be checked for identical audio (frames depend on it via audio-reactive effects).
+      const sum = (data: ArrayLike<number>) => { let h = 0; for (let i = 0; i < data.length; i += 7) h = (h * 31 + Math.round(data[i] * 1e6)) | 0; return h >>> 0; };
+      const master = m.masteredBuffer;
+      const features = master ? await player.featuresFor(master) : undefined;
+      log(`checksums: original ${player.audio.originalAudioBuffer ? sum(player.audio.originalAudioBuffer.getChannelData(0)) : '-'}, master ${master ? sum(master.getChannelData(0)) : '-'}, features ${features ? sum(JSON.stringify(features).split('').map((c) => c.charCodeAt(0))) : '-'}`);
     }
 
     const t0 = performance.now();

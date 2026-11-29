@@ -3,7 +3,7 @@ import { DEFAULT_LYRIC_STYLE } from '../lyrics/defaultStyle';
 import { changeSettings, useMastering } from '../mastering/controller';
 import { DEFAULT_MASTERING_SETTINGS } from '../mastering/presets';
 import { desktop, mediaUrl } from '../platform/desktop';
-import { assetFiles } from './media';
+import { assetFiles, probeAsset } from './media';
 import { emptyProject, useEditor } from './store';
 import { DEFAULT_TRANSFORM, type MediaAsset, type Project } from './types';
 
@@ -49,20 +49,54 @@ export function parseProjectFile(json: string): { project: Project; mastering: u
   return { project, mastering: data.mastering };
 }
 
+/** Points an asset at its file on disk (the audio engine also needs the song as a File). */
+async function linkAsset(asset: MediaAsset, path: string): Promise<MediaAsset> {
+  const url = mediaUrl(path);
+  if (asset.kind === 'audio') {
+    const blob = await (await fetch(url)).blob();
+    assetFiles.set(asset.id, new File([blob], asset.name, { type: blob.type }));
+  }
+  return { ...asset, path, url, missing: false };
+}
+
 /** Points each asset at its file again; files that moved or were deleted are flagged as missing. */
 async function relink(project: Project): Promise<Project> {
   assetFiles.clear();
   const assets = await Promise.all(project.assets.map(async (asset) => {
     if (!asset.path || !desktop || !(await desktop.fileExists(asset.path))) return { ...asset, url: '', missing: true };
-    const url = mediaUrl(asset.path);
-    if (asset.kind === 'audio') {
-      // The audio engine decodes from a File.
-      const blob = await (await fetch(url)).blob();
-      assetFiles.set(asset.id, new File([blob], asset.name, { type: blob.type }));
-    }
-    return { ...asset, url, missing: false };
+    return linkAsset(asset, asset.path);
   }));
   return { ...project, assets };
+}
+
+const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/**
+ * Relinks a missing asset to `path` (the file the user located), re-reading its size, length and thumbnail. Every
+ * other missing asset whose file name is in the same folder is relinked too, so one "Locate…" fixes a moved folder.
+ * Returns the names relinked.
+ */
+export async function relinkAsset(assetId: string, path: string): Promise<string[]> {
+  const { project } = useEditor.getState();
+  const target = project.assets.find((a) => a.id === assetId);
+  if (!target || !desktop) return [];
+  const folder = folderOf(path);
+  const updates: MediaAsset[] = [];
+  const relinkOne = async (asset: MediaAsset, file: string) => {
+    const linked = await linkAsset(asset, file);
+    const probed = await probeAsset(asset.kind, linked.url).catch(() => null);
+    if (!probed) throw new Error(`${baseName(file)} could not be read as ${asset.kind === 'image' ? 'an image' : asset.kind}.`);
+    updates.push({ ...linked, ...probed, name: baseName(file) });
+  };
+  await relinkOne(target, path);
+  for (const asset of project.assets) {
+    if (!asset.missing || asset.id === assetId) continue;
+    const candidate = `${folder}\\${baseName(asset.path ?? asset.name)}`;
+    if (await desktop.fileExists(candidate)) await relinkOne(asset, candidate).catch(() => undefined);
+  }
+  useEditor.getState().replaceAssets(updates);
+  return updates.map((a) => a.name);
 }
 
 export async function openProjectFromJson(json: string, filePath: string | null) {

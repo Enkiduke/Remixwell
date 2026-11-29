@@ -72,6 +72,13 @@ function probeAudio(url: string): Promise<{ duration: number }> {
   });
 }
 
+/** Size, length and thumbnail of a file at `url` (re-read when a missing file is relinked). */
+export async function probeAsset(kind: MediaKind, url: string): Promise<Partial<MediaAsset>> {
+  if (kind === 'image') return { ...(await probeImage(url)), duration: 0 };
+  if (kind === 'video') return probeVideo(url);
+  return probeAudio(url);
+}
+
 /** Turns dropped or picked files into assets. Unsupported files are reported, not thrown. */
 /** `paths` names the file on disk for Files that didn't come from a picker or a drop (e.g. ones read by path). */
 export async function importFiles(files: File[], paths?: Map<File, string>): Promise<{ assets: MediaAsset[]; errors: string[] }> {

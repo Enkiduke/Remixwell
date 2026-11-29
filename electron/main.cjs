@@ -116,7 +116,27 @@ function registerIpc() {
     return { filePath, json: await fsp.readFile(filePath, 'utf8') };
   });
 
+  ipcMain.handle('project:read', async (_event, filePath) => {
+    if (path.extname(filePath).toLowerCase() !== '.remixwell') throw new Error('Not a Remixwell project.');
+    return { filePath, json: await fsp.readFile(filePath, 'utf8') };
+  });
+
   ipcMain.handle('file:exists', (_event, filePath) => fs.existsSync(filePath));
+
+  // "Locate…" for a missing media file: a file picker that starts on its old name, filtered to its kind.
+  ipcMain.handle('media:locate', async (event, { name, kind, lastPath }) => {
+    const exts = { image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'], video: ['mp4', 'm4v', 'mov', 'webm', 'mkv'], audio: ['wav', 'mp3', 'flac', 'ogg', 'm4a', 'aac', 'opus'] }[kind] ?? [];
+    let dir = lastPath ? path.dirname(lastPath) : app.getPath('videos');
+    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    const label = { image: 'Images', video: 'Videos', audio: 'Audio' }[kind] ?? 'Media';
+    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+      title: `Locate ${name}`,
+      defaultPath: path.join(dir, name),
+      filters: [{ name: label, extensions: exts }, { name: 'All files', extensions: ['*'] }],
+      properties: ['openFile'],
+    });
+    return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
+  });
   ipcMain.handle('app:quit', () => app.quit());
 }
 

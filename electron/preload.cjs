@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('remixwell', {
     try { return webUtils.getPathForFile(file) || null; } catch { return null; }
   },
   fileExists: (filePath) => ipcRenderer.invoke('file:exists', filePath),
+  locateFile: (args) => ipcRenderer.invoke('media:locate', args),
   export: {
     probe: () => ipcRenderer.invoke('export:probe'),
     choose: (defaultName) => ipcRenderer.invoke('export:choose', defaultName),
@@ -24,6 +25,7 @@ contextBridge.exposeInMainWorld('remixwell', {
   project: {
     save: (args) => ipcRenderer.invoke('project:save', args),
     open: () => ipcRenderer.invoke('project:open'),
+    read: (filePath) => ipcRenderer.invoke('project:read', filePath),
   },
   reveal: (filePath) => ipcRenderer.invoke('shell:reveal', filePath),
   openPath: (filePath) => ipcRenderer.invoke('shell:open', filePath),
