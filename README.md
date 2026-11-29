@@ -15,7 +15,8 @@ npm run portable # single self-extracting Remixwell .exe in release/ (slower to 
 npm run dist     # Windows installer in release/
 ```
 
-Export uses ffmpeg: either on PATH or `vendor/ffmpeg/ffmpeg.exe` (copied into the installed app's resources).
+Export uses ffmpeg: `vendor/ffmpeg/ffmpeg.exe` when present (copied into the packaged app's `resources/ffmpeg`, see
+`vendor/ffmpeg/README.txt`), otherwise ffmpeg on PATH.
 
 End-to-end check (builds a project, masters, exports, saves; dev server must be running):
 

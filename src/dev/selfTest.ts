@@ -105,6 +105,8 @@ async function importPaths(paths: string[]): Promise<MediaAsset[]> {
 export async function runSelfTest(outputPath: string, options: SelfTestOptions = {}) {
   const fail = async (message: string) => { log(`FAIL ${message}`); await desktop?.quit(); };
   try {
+    const probe = await desktop!.export.probe();
+    log(`ffmpeg: ${probe.ffmpeg} (${probe.version}); encoders: ${probe.encoders.map((e) => e.id).join(', ')}`);
     const s = useEditor.getState();
     if (options.relink) {
       const { json, filePath } = await desktop!.project.read(options.relink.project);

@@ -8,3 +8,4 @@ release
 !.vscode/extensions.json
 .idea
 vendor/ffmpeg/*.exe
+vendor/ffmpeg/LICENSE.txt

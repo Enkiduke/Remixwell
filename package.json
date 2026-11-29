@@ -27,6 +27,16 @@
     "directories": {
       "output": "release"
     },
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg",
+        "to": "ffmpeg",
+        "filter": [
+          "ffmpeg.exe",
+          "LICENSE.txt"
+        ]
+      }
+    ],
     "win": {
       "target": [
         "nsis"

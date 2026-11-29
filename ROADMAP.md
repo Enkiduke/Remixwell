@@ -103,10 +103,16 @@ Everything above was tested with generated media. These checks may turn up bugs 
      phase: a project whose media folder (photo, two clips, MOV, song) was renamed opened with 5/5 missing; one Locate
      relinked all 5, the song reloaded, and the project mastered, exported, saved and reopened with nothing missing.
      Not checked by hand: the native file picker and how the button looks in the desktop app.
-4. **Bundle ffmpeg.** Today export finds ffmpeg on PATH (`C:\Users\Casey\ffmpeg`, a 2020-11 build).
+4. [x] **Bundle ffmpeg.** Today export finds ffmpeg on PATH (`C:\Users\Casey\ffmpeg`, a 2020-11 build).
    - Put a current build in `vendor/ffmpeg/ffmpeg.exe` so `npm run dist` ships it, then re-check the encoder probe
      with it. A newer build may also bring AV1 NVENC (not on RTX 20xx) and faster x264/x265.
    - Done when the installed app exports on a PC without ffmpeg on PATH.
+   - Done 2026-11-28 with ffmpeg 9.1 "essentials" from gyan.dev (SHA-256 checked; `vendor/ffmpeg/README.txt` says
+     how to get it). `package.json` now copies it (and its LICENSE) into `resources/ffmpeg`; before, `npm run dist`
+     didn't ship it at all. Checked: the `npm run pack` app with no ffmpeg on PATH found the bundled one, probed x264,
+     x265, NVENC H.264 and HEVC, exported with clip audio (still 0.00 ms lag), cancelled and reopened. x264 output is
+     bit-identical to the 2020 build's, and the test export ran in 30.7 s instead of 36.9 s. The build has AV1 NVENC,
+     but RTX 20xx can't use it and it isn't offered. Not checked: the NSIS installer itself, or another PC.
 5. **Timeline waveform shows the mastered audio** once a master is ready, with a toggle back to the original.
 6. **Files over 2 GB.** `ClipDecoder` loads the whole file into memory and gives up above 2 GB, falling back to
    seeking. Stream the media data with HTTP range requests instead: `media://` already supports ranges.
