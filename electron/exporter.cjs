@@ -1,4 +1,4 @@
-// Video export: frames rendered by the page arrive as raw RGBA and are piped into a native ffmpeg process, which
+// Video export: frames rendered by the page arrive as raw YUV 4:2:0 and are piped into a native ffmpeg process, which
 // encodes them (x264/x265 for quality, NVENC/AMF/QSV for speed) and muxes the song in.
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -78,34 +78,40 @@ class ExportJob {
     this.done = false;
     this.tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'remixwell-export-'));
     const { width, height, fps, outputPath, encoder, quality, duration } = options;
+    const pixelFormat = options.pixelFormat === 'yuv420p10le' ? 'yuv420p10le' : 'yuv420p';
+    // Frames arrive already converted on the GPU to BT.709 limited-range YUV 4:2:0, top row first.
     const args = ['-hide_banner', '-y', '-loglevel', 'error',
-      '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-framerate', String(fps), '-i', 'pipe:0'];
+      '-f', 'rawvideo', '-pix_fmt', pixelFormat, '-s', `${width}x${height}`, '-framerate', String(fps),
+      '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-i', 'pipe:0'];
     if (options.audioWav) {
       this.audioPath = path.join(this.tempDir, 'audio.wav');
       fs.writeFileSync(this.audioPath, Buffer.from(options.audioWav));
       args.push('-i', this.audioPath);
     }
-    // WebGL reads rows bottom-up; convert full-range sRGB to BT.709 video range and tag it so players agree.
-    args.push('-vf', 'vflip,scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int',
-      ...videoArgs(encoder, quality),
+    args.push(...videoArgs(encoder, quality),
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
       '-r', String(fps));
     if (this.audioPath) args.push('-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '320k', '-ar', '48000');
     args.push('-t', duration.toFixed(3), '-movflags', '+faststart', outputPath);
     this.proc = spawn(ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+    // At normal priority Windows runs the encoder well below its speed when launched from the app (measured: x264
+    // 24-28 fps vs 39-40 fps above normal on the same frames). The encoder is the bottleneck, so let it have the CPU.
+    try { os.setPriority(this.proc.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* not permitted */ }
     this.proc.stderr.on('data', (chunk) => { this.stderr = (this.stderr + chunk.toString()).slice(-8000); });
     this.exited = new Promise((resolve) => this.proc.on('close', (code) => { this.done = true; resolve(code); }));
     this.proc.stdin.on('error', () => undefined);
   }
 
-  /** Writes one frame; resolves once ffmpeg has room for more (backpressure keeps memory flat). */
+  /**
+   * Queues one frame; resolves when that frame has gone into the pipe. (Not on 'drain': that only fires once the
+   * whole queue is empty, which would leave ffmpeg idle while the next frame is rendered.) The page bounds how many
+   * frames are outstanding, which keeps memory flat.
+   */
   writeFrame(bytes) {
     if (this.done) return Promise.reject(new Error(this.failureMessage()));
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     return new Promise((resolve, reject) => {
-      const ok = this.proc.stdin.write(buffer, (error) => { if (error) reject(new Error(this.failureMessage())); });
-      if (ok) resolve();
-      else this.proc.stdin.once('drain', resolve);
+      this.proc.stdin.write(buffer, (error) => (error ? reject(new Error(this.failureMessage())) : resolve()));
     });
   }
 
@@ -134,4 +140,31 @@ class ExportJob {
   }
 }
 
-module.exports = { probe, ExportJob };
+/** Temporary MP4 copies of clips, by source path + modification time. Removed when the app quits. */
+const remuxed = new Map();
+let remuxDir = null;
+
+/**
+ * Copies a clip's video stream (no re-encode) into an MP4 so the page can demux it for WebCodecs decoding.
+ * Used for WebM / MKV and other containers the page can't read itself. Resolves to the copy's path, or null.
+ */
+async function remuxForDecode(resourcesPath, inputPath) {
+  const { ffmpeg } = await probe(resourcesPath);
+  if (!ffmpeg) return null;
+  let stat;
+  try { stat = fs.statSync(inputPath); } catch { return null; }
+  const key = `${inputPath}|${stat.mtimeMs}|${stat.size}`;
+  if (!remuxed.has(key)) {
+    remuxDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'remixwell-decode-'));
+    const out = path.join(remuxDir, `${remuxed.size}.mp4`);
+    remuxed.set(key, run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', inputPath, '-map', '0:v:0', '-c', 'copy', '-an', '-f', 'mp4', out],
+      { timeout: 120000, windowsHide: true }).then(() => out, () => null));
+  }
+  return remuxed.get(key);
+}
+
+function cleanupRemuxed() {
+  if (remuxDir) try { fs.rmSync(remuxDir, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+module.exports = { probe, ExportJob, remuxForDecode, cleanupRemuxed };

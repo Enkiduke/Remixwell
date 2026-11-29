@@ -73,14 +73,15 @@ function probeAudio(url: string): Promise<{ duration: number }> {
 }
 
 /** Turns dropped or picked files into assets. Unsupported files are reported, not thrown. */
-export async function importFiles(files: File[]): Promise<{ assets: MediaAsset[]; errors: string[] }> {
+/** `paths` names the file on disk for Files that didn't come from a picker or a drop (e.g. ones read by path). */
+export async function importFiles(files: File[], paths?: Map<File, string>): Promise<{ assets: MediaAsset[]; errors: string[] }> {
   const assets: MediaAsset[] = [];
   const errors: string[] = [];
   for (const file of files) {
     const kind = kindOf(file);
     if (!kind) { errors.push(`${file.name}: not an image, video or audio file`); continue; }
     // In the desktop app the file is streamed from disk by path (and survives save/reopen); in a browser, an object URL.
-    const path = desktop?.pathForFile(file) ?? undefined;
+    const path = paths?.get(file) ?? desktop?.pathForFile(file) ?? undefined;
     const url = path ? mediaUrl(path) : URL.createObjectURL(file);
     try {
       const id = newId(kind);

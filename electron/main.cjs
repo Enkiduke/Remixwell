@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { probe, ExportJob } = require('./exporter.cjs');
+const { probe, ExportJob, remuxForDecode, cleanupRemuxed } = require('./exporter.cjs');
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL;
 
@@ -81,6 +81,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('export:cancel', () => { job?.cancel(); job = null; });
+  ipcMain.handle('export:remux', (_event, filePath) => remuxForDecode(process.resourcesPath, filePath));
 
   ipcMain.handle('shell:reveal', (_event, filePath) => shell.showItemInFolder(filePath));
   ipcMain.handle('shell:open', (_event, filePath) => shell.openPath(filePath));
@@ -165,6 +166,8 @@ app.whenReady().then(() => {
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+
+app.on('will-quit', cleanupRemuxed);
 
 app.on('window-all-closed', () => {
   job?.cancel();

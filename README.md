@@ -21,6 +21,25 @@ End-to-end check (builds a project, masters, exports, saves; dev server must be 
 $env:VITE_DEV_SERVER_URL='http://127.0.0.1:5173'; $env:REMIXWELL_SELFTEST="$env:TEMP\selftest.mp4"; npx electron .
 ```
 
+For repeatable runs (e.g. to compare exports frame by frame), `REMIXWELL_SELFTEST_OPTS` takes JSON:
+`{"media":{"photo":"…","clip":"….mp4","webm":"….webm","song":"….wav"},"res":"1080","fps":60,"encoder":"x264","quality":"best","seek":false}`
+(`seek: true` forces the old `<video>`-seeking decode path). The console prints a per-stage timing line for each export.
+
+### How export is fast
+
+1. **Video clips decode in order** with WebCodecs (GPU hardware decode), not by seeking a `<video>` per frame. MP4/MOV
+   are demuxed directly (mp4box); WebM/MKV are first stream-copied into a temporary MP4 by ffmpeg. Anything WebCodecs
+   can't decode (or rotated phone clips) falls back to seeking. Frames match the seeking path bit for bit for H.264.
+2. **The GPU packs the encoder's input**: the float frame is converted to BT.709 limited-range YUV 4:2:0 (8-bit, or
+   10-bit for x265 / HEVC NVENC) with dither in code values, so ffmpeg encodes it untouched and each frame is 3 MB
+   instead of 8 MB of RGBA.
+3. **Nothing waits for the GPU**: readback goes through pixel buffers with fences, three frames in flight.
+4. **ffmpeg stays fed**: frames queue in the main process (~96 MB budget), each released on its own write, and ffmpeg
+   runs at above-normal priority (Windows otherwise ran x264 at ~60-70% of its speed).
+
+Measured on an i7-9700K + RTX 2080, 18 s project at 1080p60 (photo, H.264 clip, VP9 WebM, lyrics, transitions):
+x264 Best 154 s → 39 s (now limited by x264 itself, ~30–40 fps); NVENC 17 s (faster than real time).
+
 ## Layout
 
 | Folder | What |
@@ -32,7 +51,7 @@ $env:VITE_DEV_SERVER_URL='http://127.0.0.1:5173'; $env:REMIXWELL_SELFTEST="$env:
 | `src/audio`, `src/mastering` | Audio engine, audio-reactive analysis, mastering DSP and controller |
 | `src/lyrics` | LRC parser, lyric renderer, default style and one-click looks |
 | `src/ui` | React + Fluent UI v9 interface |
-| `src/export` | Offscreen frame-accurate export renderer |
+| `src/export` | Offscreen frame-accurate export renderer (pipelined; see above) |
 | `electron` | Desktop shell, ffmpeg export service, `media://` file streaming, project dialogs |
 
 The previous app lives in `../Remixwell_Old` for reference.
@@ -46,4 +65,4 @@ controls, 16 Google fonts. Mastering: presets, loudness targets, A/B, fine tunin
 effects. Export: 720p–4K, 24–60 fps, x264 / x265 / NVENC / AMF / QSV (whatever works on the PC), BT.709, AAC 320k from
 the mastered mix. Projects: save/open `.remixwell` (media referenced by path; missing files flagged).
 
-Next: faster export (async readback / WebCodecs decode), clip audio, relink missing media, bundled ffmpeg.
+Next: clip audio, relink missing media, bundled ffmpeg, WebCodecs decode for playback too.

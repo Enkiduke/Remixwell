@@ -37,13 +37,50 @@ void main(){
  * Final output: the finished frame, the lyric overlay (straight alpha) composited on top, and a static triangular
  * dither so dark gradients do not band once quantised to 8-bit video.
  */
-export const OUTPUT_FRAGMENT = `uniform sampler2D uSrc; uniform sampler2D uOverlay; uniform float uHasOverlay;
+export const OUTPUT_FRAGMENT = `uniform sampler2D uSrc; uniform sampler2D uOverlay; uniform float uHasOverlay; uniform float uDither;
 void main(){
   vec3 c = max(texture(uSrc, vUv).rgb, 0.0);
   if (uHasOverlay > 0.5) { vec4 t = texture(uOverlay, vUv); c = mix(c, t.rgb, t.a); }
   ivec2 p = ivec2(gl_FragCoord.xy);
   float n = h2(p) + h2(p + ivec2(31, 17)) - 1.0;
-  o = vec4(c + n / 255.0, 1.0);
+  o = vec4(c + n * uDither / 255.0, 1.0);
+}`;
+
+/**
+ * Export: packs the finished (float, undithered) frame into the exact bytes of a planar BT.709 limited-range
+ * YUV 4:2:0 frame (yuv420p, or yuv420p10le when uTen = 1), top row first, so ffmpeg can encode it untouched.
+ * Each output texel carries 4 consecutive bytes of that buffer. Chroma is left-sited (MPEG-2 / H.264 default) with a
+ * [1 2 1] x [1 1] filter, and every sample gets static triangular dither of one code value before rounding.
+ */
+export const YUV_PACK_FRAGMENT = `uniform sampler2D uSrc; uniform int uW; uniform int uH; uniform int uTexW; uniform int uTen;
+vec3 px(int x, int y){ return clamp(texelFetch(uSrc, ivec2(clamp(x, 0, uW - 1), uH - 1 - clamp(y, 0, uH - 1)), 0).rgb, 0.0, 1.0); }
+const vec3 KY = vec3(0.2126, 0.7152, 0.0722);
+float tpdf(int plane, int x, int y){ return h3(ivec3(x, y, plane)) + h3(ivec3(x + 7919, y + 104729, plane + 3)) - 1.0; }
+int code(int s){
+  float k = uTen == 1 ? 4.0 : 1.0; int top = uTen == 1 ? 1023 : 255;
+  int wh = uW * uH; float v;
+  if (s < wh) {
+    int y = s / uW; int x = s - y * uW;
+    v = (16.0 + 219.0 * dot(px(x, y), KY)) * k + tpdf(0, x, y);
+  } else {
+    s -= wh; int cw = uW / 2; int ch = uH / 2; int plane = 1;
+    if (s >= cw * ch) { s -= cw * ch; plane = 2; }
+    int cy = s / cw; int cx = s - cy * cw; int x = cx * 2; int y = cy * 2;
+    vec3 c = (px(x - 1, y) + 2.0 * px(x, y) + px(x + 1, y) + px(x - 1, y + 1) + 2.0 * px(x, y + 1) + px(x + 1, y + 1)) * 0.125;
+    float l = dot(c, KY);
+    float d = plane == 1 ? (c.b - l) / 1.8556 : (c.r - l) / 1.5748;
+    v = (128.0 + 224.0 * d) * k + tpdf(plane, cx, cy);
+  }
+  return clamp(int(floor(v + 0.5)), 0, top);
+}
+float byteAt(int n){
+  if (uTen == 0) return float(code(n));
+  int q = code(n / 2);
+  return float((n & 1) == 0 ? (q & 255) : (q >> 8));
+}
+void main(){
+  ivec2 p = ivec2(gl_FragCoord.xy); int base = 4 * (p.y * uTexW + p.x);
+  o = vec4(byteAt(base), byteAt(base + 1), byteAt(base + 2), byteAt(base + 3)) / 255.0;
 }`;
 
 /** Index of each transition in TRANSITION_FRAGMENT. */

@@ -1,11 +1,14 @@
 // Dev-only end-to-end check, run by `REMIXWELL_SELFTEST=<output.mp4> electron .`: builds a small project from generated
 // media, masters the song, exports it through the real export path, saves the project next to it, then quits.
 import { renderMaster, useMastering } from '../mastering/controller';
-import { desktop } from '../platform/desktop';
+import { desktop, mediaUrl, type ExportQuality } from '../platform/desktop';
 import { serializeProject } from '../project/file';
+import { importFiles } from '../project/media';
 import { useEditor } from '../project/store';
+import type { MediaAsset } from '../project/types';
 import { importAndAdd } from '../ui/SidePanel';
 import { startExport } from '../ui/ExportPanel';
+import { exportDebug } from '../export/exportVideo';
 
 const log = (message: string) => console.log(`[selftest] ${message}`);
 
@@ -58,19 +61,51 @@ function makeSong(seconds: number): File {
   return new File([buf], 'selftest-song.wav', { type: 'audio/wav' });
 }
 
-export async function runSelfTest(outputPath: string) {
+export interface SelfTestOptions {
+  /** Files on disk to use instead of generated media, so runs are repeatable and comparable. */
+  media?: { photo: string; clip: string; webm: string; song: string };
+  res?: '720' | '1080' | '1440' | '2160';
+  fps?: number;
+  encoder?: string;
+  quality?: ExportQuality;
+  /** Force the old <video>-seeking path, for comparison. */
+  seek?: boolean;
+}
+
+async function importPaths(paths: string[]): Promise<MediaAsset[]> {
+  const map = new Map<File, string>();
+  const files = await Promise.all(paths.map(async (path) => {
+    const blob = await (await fetch(mediaUrl(path))).blob();
+    const file = new File([blob], path.split(/[\\/]/).pop()!, { type: blob.type });
+    map.set(file, path);
+    return file;
+  }));
+  const { assets, errors } = await importFiles(files, map);
+  if (errors.length) throw new Error(errors.join('; '));
+  useEditor.getState().addAssets(assets);
+  return assets;
+}
+
+export async function runSelfTest(outputPath: string, options: SelfTestOptions = {}) {
   const fail = async (message: string) => { log(`FAIL ${message}`); await desktop?.quit(); };
   try {
     log('building media');
-    const assets = await importAndAdd([await makePhoto(), await makeVideo(), makeSong(9)]);
-    const [photo, video, song] = assets;
     const s = useEditor.getState();
     s.rename('Self test');
-    s.addToTimeline(photo.id); s.addToTimeline(video.id); s.addToTimeline(photo.id); s.addToTimeline(song.id);
+    if (options.media) {
+      // Repeatable run: photo, a real H.264 clip, a WebM clip, photo again.
+      const { photo, clip, webm, song } = options.media;
+      const [p, c, w, a] = await importPaths([photo, clip, webm, song]);
+      for (const id of [p.id, c.id, w.id, p.id, a.id]) s.addToTimeline(id);
+    } else {
+      const [photo, video, song] = await importAndAdd([await makePhoto(), await makeVideo(), makeSong(9)]);
+      for (const id of [photo.id, video.id, photo.id, song.id]) s.addToTimeline(id);
+    }
     let clips = useEditor.getState().project.clips;
     s.updateClip(clips[0].id, { duration: 3, transform: { ...clips[0].transform, motion: 'zoomIn' } });
     s.setTransition(clips[1].id, { type: 'crossfade', duration: 0.8 });
     s.setTransition(clips[2].id, { type: 'circle', duration: 0.8 });
+    if (clips[3]) s.setTransition(clips[3].id, { type: 'slideLeft', duration: 0.8 });
     s.addEffect(clips[0].id, 'vignette');
     clips = useEditor.getState().project.clips;
     s.setLyrics({ lines: [
@@ -94,7 +129,8 @@ export async function runSelfTest(outputPath: string) {
       if (pct >= lastPct + 25) { lastPct = pct; log(`export ${pct}%`); }
     }, 500);
     useEditor.getState().setPanel('export');
-    const result = await startExport({ res: '1080', fps: 30, encoder: 'x264', quality: 'high' }, outputPath);
+    exportDebug.sequentialDecode = !options.seek;
+    const result = await startExport({ res: options.res ?? '1080', fps: options.fps ?? 30, encoder: options.encoder ?? 'x264', quality: options.quality ?? 'high' }, outputPath);
     clearInterval(unsub);
     if (!result) return fail('export returned nothing');
     log(`export ok: ${result.size} bytes in ${((performance.now() - t0) / 1000).toFixed(1)}s → ${result.outputPath}`);

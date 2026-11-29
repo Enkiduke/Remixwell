@@ -11,6 +11,8 @@ export interface ExportStartOptions {
   encoder: string;
   quality: ExportQuality;
   audioWav?: ArrayBuffer;
+  /** Raw frame layout the page sends: packed planar YUV from the GPU. */
+  pixelFormat: 'yuv420p' | 'yuv420p10le';
 }
 
 interface DesktopBridge {
@@ -26,6 +28,8 @@ interface DesktopBridge {
     frame(bytes: Uint8Array): Promise<void>;
     finish(): Promise<{ outputPath: string; size: number }>;
     cancel(): Promise<void>;
+    /** MP4 copy (stream copy, no re-encode) of a clip in another container, for WebCodecs decoding. */
+    remux(path: string): Promise<string | null>;
   };
   project: {
     save(args: { json: string; filePath?: string | null; name: string }): Promise<string | null>;

@@ -1,0 +1,150 @@
+import { createFile, DataStream, Endianness, MP4BoxBuffer, type Sample, type Track } from 'mp4box';
+
+/**
+ * Frame-exact, sequential decoding of one clip range for export, using WebCodecs (hardware decode where the GPU
+ * offers it). Seeking an HTMLVideoElement every frame re-decodes from the previous keyframe on the CPU; this decodes
+ * each frame once, in order, and hands back VideoFrames the GPU uploads directly.
+ *
+ * MP4 / MOV only (demuxed with mp4box). `open` returns null for anything it can't handle exactly like the <video>
+ * element would (other containers, unsupported codecs, rotated tracks), and the caller falls back to seeking.
+ */
+const MAX_BYTES = 2 * 1024 ** 3;
+
+export class ClipDecoder {
+  private decoder: VideoDecoder;
+  private samples: Sample[];
+  private next = 0;
+  private frames: VideoFrame[] = [];
+  private flushed = false;
+  private drained = false;
+  private error: Error | null = null;
+  private wake: (() => void) | null = null;
+  /** Presentation time of the track's first frame, in track units; the <video> element starts its clock there. */
+  private origin: number;
+
+  private constructor(config: VideoDecoderConfig, samples: Sample[], origin: number) {
+    this.samples = samples;
+    this.origin = origin;
+    this.decoder = new VideoDecoder({
+      output: (frame) => { this.frames.push(frame); this.frames.sort((a, b) => a.timestamp - b.timestamp); this.poke(); },
+      error: (error) => { this.error = error; this.poke(); },
+    });
+    this.decoder.configure(config);
+  }
+
+  private poke() {
+    const wake = this.wake;
+    this.wake = null;
+    wake?.();
+  }
+
+  /** Opens `url` for decoding the source range [start, end] seconds. Null when this path can't be used. */
+  static async open(url: string, start: number, end: number): Promise<ClipDecoder | null> {
+    if (typeof VideoDecoder === 'undefined') return null;
+    const response = await fetch(url).catch(() => null);
+    if (!response?.ok || !response.body) return null;
+    // The whole file passes through memory once; leave very large files to the <video> path.
+    if (Number(response.headers.get('content-length') ?? 0) > MAX_BYTES) { void response.body.cancel(); return null; }
+    // Keep media data that arrives before the index (moov at the end, as ffmpeg and many cameras write it).
+    const file = createFile(true);
+    let failed = false;
+    let track: Track | undefined;
+    const samples: Sample[] = [];
+    file.onError = () => { failed = true; };
+    // Samples are handed over while data is appended, so extraction starts as soon as the moov box is parsed.
+    file.onReady = (info) => {
+      track = info.tracks.find((t) => t.video);
+      if (!track) return;
+      file.onSamples = (_id, _user, batch) => { samples.push(...batch); };
+      file.setExtractionOptions(track.id, null, { nbSamples: 500 });
+      file.start();
+    };
+    const reader = response.body.getReader();
+    let offset = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || failed) break;
+      const chunk = MP4BoxBuffer.fromArrayBuffer(value.slice().buffer, offset);
+      offset += value.byteLength;
+      file.appendBuffer(chunk);
+    }
+    file.flush();
+    if (failed || !track || samples.length === 0) return null;
+    const m = track.matrix as unknown as ArrayLike<number> | undefined;
+    if (m && (m[0] !== 65536 || m[1] !== 0 || m[3] !== 0 || m[4] !== 65536)) return null; // rotated / mirrored
+
+    const trak = file.getTrackById(track.id);
+    let description: Uint8Array | undefined;
+    for (const entry of trak.mdia.minf.stbl.stsd.entries as unknown as Array<Record<string, { write(s: DataStream): void } | undefined>>) {
+      const box = entry.avcC ?? entry.hvcC ?? entry.vpcC ?? entry.av1C;
+      if (box) {
+        const stream = new DataStream(undefined, 0, Endianness.BIG_ENDIAN);
+        box.write(stream);
+        description = new Uint8Array(stream.buffer, 8); // skip the box header
+        break;
+      }
+    }
+    const config: VideoDecoderConfig = {
+      codec: track.codec.startsWith('vp08') ? 'vp8' : track.codec,
+      codedWidth: track.video!.width,
+      codedHeight: track.video!.height,
+      description,
+      hardwareAcceleration: 'prefer-hardware',
+    };
+    const support = await VideoDecoder.isConfigSupported(config).catch(() => null);
+    if (!support?.supported) return null;
+
+    // Keep samples from the last keyframe at or before `start` up to the first keyframe past `end` (decode order).
+    const scale = samples[0].timescale;
+    const origin = samples.reduce((min, s) => Math.min(min, s.cts), Infinity);
+    const at = (s: Sample) => (s.cts - origin) / scale;
+    let first = 0;
+    for (let i = 0; i < samples.length; i++) if (samples[i].is_sync && at(samples[i]) <= start + 1e-6) first = i;
+    let last = samples.length;
+    for (let i = first + 1; i < samples.length; i++) if (samples[i].is_sync && at(samples[i]) > end + 0.5) { last = i; break; }
+    const range = samples.slice(first, last);
+    samples.forEach((s, i) => { if (i < first || i >= last) s.data = undefined; }); // drop data we'll never decode
+    return new ClipDecoder(config, range, origin);
+  }
+
+  private feed(count: number) {
+    while (count-- > 0 && this.next < this.samples.length) {
+      const s = this.samples[this.next++];
+      this.decoder.decode(new EncodedVideoChunk({
+        type: s.is_sync ? 'key' : 'delta',
+        timestamp: Math.round(((s.cts - this.origin) / s.timescale) * 1e6),
+        duration: Math.round((s.duration / s.timescale) * 1e6),
+        data: s.data!,
+      }));
+      s.data = undefined;
+    }
+    if (this.next >= this.samples.length && !this.flushed) {
+      this.flushed = true;
+      this.decoder.flush().then(() => { this.drained = true; this.poke(); }, (error) => { this.error = error as Error; this.poke(); });
+    }
+  }
+
+  /**
+   * The frame on screen at `time` seconds: the last one starting at or before it (like a seeked <video>). Times must
+   * not go backwards. The frame stays owned by the decoder and is valid until the next call.
+   */
+  async frameAt(time: number): Promise<VideoFrame | null> {
+    const target = Math.round((time + 1e-3) * 1e6);
+    for (;;) {
+      if (this.error) throw this.error;
+      // Drop frames that a later frame (also at or before the target) replaces.
+      while (this.frames.length >= 2 && this.frames[1].timestamp <= target) this.frames.shift()!.close();
+      if (this.frames.length >= 2 || (this.drained && this.frames.length > 0)) return this.frames[0];
+      if (this.drained) return null;
+      // Need more output: keep a few chunks queued so a hardware decoder stays busy (B-frames need lookahead).
+      if (this.decoder.decodeQueueSize < 4) this.feed(4 - this.decoder.decodeQueueSize);
+      await new Promise<void>((resolve) => { this.wake = resolve; setTimeout(resolve, 50); });
+    }
+  }
+
+  close() {
+    for (const frame of this.frames) frame.close();
+    this.frames = [];
+    if (this.decoder.state !== 'closed') this.decoder.close();
+  }
+}

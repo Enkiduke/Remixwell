@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('remixwell', {
   desktop: true,
   platform: process.platform,
   selfTest: process.env.REMIXWELL_SELFTEST || null,
+  selfTestOptions: process.env.REMIXWELL_SELFTEST_OPTS || null,
   /** Absolute path of a File the user picked or dropped (needed to save projects that reopen the same media). */
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file) || null; } catch { return null; }
@@ -17,6 +18,7 @@ contextBridge.exposeInMainWorld('remixwell', {
     frame: (bytes) => ipcRenderer.invoke('export:frame', bytes),
     finish: () => ipcRenderer.invoke('export:finish'),
     cancel: () => ipcRenderer.invoke('export:cancel'),
+    remux: (filePath) => ipcRenderer.invoke('export:remux', filePath),
   },
   project: {
     save: (args) => ipcRenderer.invoke('project:save', args),

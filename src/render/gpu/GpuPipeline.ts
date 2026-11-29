@@ -6,7 +6,7 @@ import type { AudioFeatureFrame } from '../../types';
 import type { ClipTransform, TransitionType } from '../../project/types';
 import { cameraFor } from '../camera';
 import { GpuContext, type SamplerInput, type Target, type UniformInput } from './GpuContext';
-import { DEPTH_PRIOR_FRAGMENT, MEDIA_FRAGMENT, OUTPUT_FRAGMENT, SOLID_FRAGMENT, TRANSITION_FRAGMENT, TRANSITION_INDEX } from './passes';
+import { DEPTH_PRIOR_FRAGMENT, MEDIA_FRAGMENT, OUTPUT_FRAGMENT, SOLID_FRAGMENT, TRANSITION_FRAGMENT, TRANSITION_INDEX, YUV_PACK_FRAGMENT } from './passes';
 
 export type MediaElement = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement | ImageBitmap | VideoFrame;
 
@@ -15,6 +15,8 @@ export interface ClipRender {
   media: MediaElement | null;
   /** Changes whenever the media's pixels change (e.g. the video time), so the texture is re-uploaded. */
   mediaStamp: number;
+  /** Identity of the texture to reuse when `media` is a new object every frame (decoded VideoFrames). */
+  mediaKey?: object;
   transform: ClipTransform;
   effects: EffectInstance[];
   /** Seconds since the clip started, and its length (for camera motion). */
@@ -68,6 +70,8 @@ function mediaSize(media: MediaElement) {
  * A frame is a pure function of its inputs (nothing carries over between frames except texture caches), so preview
  * and export render identical frames.
  */
+export interface PendingRead { buffer: WebGLBuffer; bytes: number; sync: WebGLSync }
+
 export class GpuPipeline {
   readonly canvas: HTMLCanvasElement;
   readonly gpu: GpuContext;
@@ -79,6 +83,9 @@ export class GpuPipeline {
   private neutralDepth: WebGLTexture;
   private whiteMask: WebGLTexture;
   private overlayTex: WebGLTexture | null = null;
+  private final: Target | null = null;
+  private packed: Target | null = null;
+  private freeBuffers: Array<{ buffer: WebGLBuffer; bytes: number }> = [];
   private mediaTextures = new WeakMap<object, MediaTexture>();
   private failed = new Set<string>();
   readonly errors = new Map<string, string>();
@@ -148,10 +155,10 @@ export class GpuPipeline {
   }
 
   /** Uploads (or refreshes) the texture for a source. Very large photos are downscaled once on the way in. */
-  private mediaTexture(media: MediaElement, stamp: number): MediaTexture | null {
+  private mediaTexture(media: MediaElement, stamp: number, key: object = media): MediaTexture | null {
     const { width, height } = mediaSize(media);
     if (!width || !height) return null;
-    const existing = this.mediaTextures.get(media);
+    const existing = this.mediaTextures.get(key);
     if (existing && existing.stamp === stamp && existing.width === width && existing.height === height) return existing;
     const limit = Math.min(this.gpu.maxTextureSize, 8192);
     let source: TexImageSource = media;
@@ -165,13 +172,13 @@ export class GpuPipeline {
     }
     const tex = this.gpu.uploadTexture(source, existing?.tex, true);
     const entry: MediaTexture = { tex, width, height, stamp };
-    this.mediaTextures.set(media, entry);
+    this.mediaTextures.set(key, entry);
     return entry;
   }
 
   private drawSource(target: Target, input: ClipRender) {
     const { gpu } = this;
-    const texture = input.media ? this.mediaTexture(input.media, input.mediaStamp) : null;
+    const texture = input.media ? this.mediaTexture(input.media, input.mediaStamp, input.mediaKey) : null;
     const program = texture ? this.program('media', MEDIA_FRAGMENT) : null;
     if (!texture || !program) {
       gpu.draw(this.program('solid', SOLID_FRAGMENT)!, target, {}, {});
@@ -264,8 +271,79 @@ export class GpuPipeline {
     const src = source === 'transition' ? this.mixTarget : source === 'black' ? this.slots[0].a : this.slots[0].result;
     if (overlay) this.overlayTex = this.gpu.uploadTexture(overlay, this.overlayTex ?? undefined, false);
     this.gpu.draw(program, null, { uSrc: src, uOverlay: overlay && this.overlayTex ? this.overlayTex : this.whiteMask }, {
-      uRes: [this.widthValue, this.heightValue], uHasOverlay: overlay ? 1 : 0,
+      uRes: [this.widthValue, this.heightValue], uHasOverlay: overlay ? 1 : 0, uDither: 1,
     });
+  }
+
+  /** Bytes in one packed frame for `encode` at this size. */
+  frameBytes(bits: 8 | 10) {
+    return (this.widthValue * this.heightValue * 3) / 2 * (bits === 10 ? 2 : 1);
+  }
+
+  /**
+   * Export path: composites like `output` but at full float precision into an offscreen target, then packs it on
+   * the GPU into a ready-to-encode YUV 4:2:0 frame (see YUV_PACK_FRAGMENT). Follow with `beginRead`.
+   */
+  encode(source: 'slot0' | 'transition' | 'black', overlay: TexImageSource | null, bits: 8 | 10) {
+    if (!this.slots || !this.mixTarget) return;
+    const { gpu } = this;
+    const output = this.program('output', OUTPUT_FRAGMENT);
+    const pack = this.program('yuv-pack', YUV_PACK_FRAGMENT);
+    if (!output || !pack) throw new Error('The export shaders failed to compile.');
+    const w = this.widthValue;
+    const h = this.heightValue;
+    if (source === 'black') gpu.draw(this.program('solid', SOLID_FRAGMENT)!, this.slots[0].a, {}, {});
+    const src = source === 'transition' ? this.mixTarget : source === 'black' ? this.slots[0].a : this.slots[0].result;
+    if (overlay) this.overlayTex = gpu.uploadTexture(overlay, this.overlayTex ?? undefined, false);
+    if (this.final?.w !== w || this.final?.h !== h) {
+      if (this.final) gpu.release(this.final);
+      this.final = gpu.acquire(w, h, 'half');
+    }
+    gpu.draw(output, this.final, { uSrc: src, uOverlay: overlay && this.overlayTex ? this.overlayTex : this.whiteMask }, {
+      uRes: [w, h], uHasOverlay: overlay ? 1 : 0, uDither: 0,
+    });
+    const texW = w;
+    const texH = Math.ceil(this.frameBytes(bits) / 4 / texW);
+    if (this.packed?.w !== texW || this.packed?.h !== texH) {
+      if (this.packed) gpu.release(this.packed);
+      this.packed = gpu.acquire(texW, texH, 'byte');
+    }
+    gpu.draw(pack, this.packed, { uSrc: this.final }, {
+      uRes: [texW, texH], uW: { i: w }, uH: { i: h }, uTexW: { i: texW }, uTen: { i: bits === 10 ? 1 : 0 },
+    });
+  }
+
+  /** Starts an asynchronous read of the frame `encode` just packed, into a pixel buffer; nothing waits for the GPU. */
+  beginRead(): PendingRead {
+    const { gl } = this.gpu;
+    const target = this.packed;
+    if (!target) throw new Error('encode() must be called before beginRead()');
+    const bytes = target.w * target.h * 4;
+    let buffer = this.freeBuffers.pop();
+    if (!buffer || buffer.bytes !== bytes) {
+      if (buffer) gl.deleteBuffer(buffer.buffer);
+      buffer = { buffer: gl.createBuffer()!, bytes };
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer.buffer);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer.buffer);
+    gl.readPixels(0, 0, target.w, target.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)!;
+    gl.flush();
+    return { ...buffer, sync };
+  }
+
+  /** Waits (without blocking the thread) for a read to land, then copies its first `into.length` bytes out. */
+  async finishRead(read: PendingRead, into: Uint8Array) {
+    const { gl } = this.gpu;
+    while (gl.clientWaitSync(read.sync, 0, 0) === gl.TIMEOUT_EXPIRED) await new Promise((r) => setTimeout(r, 1));
+    gl.deleteSync(read.sync);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, read.buffer);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, into, 0, Math.min(into.length, read.bytes));
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.freeBuffers.push({ buffer: read.buffer, bytes: read.bytes });
   }
 
   /** Reads the canvas just drawn by `output` as RGBA bytes (rows bottom-up). Call in the same task as `output`. */
@@ -278,6 +356,8 @@ export class GpuPipeline {
   }
 
   dispose() {
+    for (const { buffer } of this.freeBuffers) this.gpu.gl.deleteBuffer(buffer);
+    this.freeBuffers = [];
     this.gpu.dispose();
   }
 }

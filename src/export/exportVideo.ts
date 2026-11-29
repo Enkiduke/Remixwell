@@ -7,6 +7,16 @@ import { projectDuration } from '../project/timeline';
 import type { Project } from '../project/types';
 import { desktop, type ExportQuality } from '../platform/desktop';
 import { Compositor } from '../render/Compositor';
+import type { PendingRead } from '../render/gpu/GpuPipeline';
+
+/** Dev switches (the self-test compares the decode paths). */
+export const exportDebug = { sequentialDecode: true };
+
+/** Frames rendered ahead of the one being read back. */
+const IN_FLIGHT = 3;
+/** Memory allowed for frames handed to ffmpeg but not yet taken by it (a queue keeps the encoder fed). */
+const SEND_BUDGET_BYTES = 96 * 1024 ** 2;
+const TEN_BIT_ENCODERS = new Set(['x265', 'nvenc_hevc']);
 
 /**
  * The mix to export: the master when one is ready, else the original. If the player hasn't finished loading the song
@@ -61,6 +71,7 @@ export async function exportVideo(project: Project, settings: ExportSettings, on
 
   const canvas = document.createElement('canvas');
   const compositor = new Compositor(canvas);
+  compositor.sequentialDecode = exportDebug.sequentialDecode;
   const previewCanvas = document.createElement('canvas');
   previewCanvas.width = 320;
   previewCanvas.height = Math.round((320 * settings.height) / settings.width);
@@ -79,32 +90,70 @@ export async function exportVideo(project: Project, settings: ExportSettings, on
     const audioWav = audio ? await encodeWav(audio, { bitDepth: 24 }) : undefined;
     if (signal.aborted) return null;
 
-    await desktop.export.start({ ...settings, duration: totalFrames / settings.fps, audioWav });
+    // 10-bit encoders get a 10-bit frame straight from the float pipeline; the rest get 8-bit. Both dithered.
+    const bits: 8 | 10 = TEN_BIT_ENCODERS.has(settings.encoder) ? 10 : 8;
+    const pipeline = compositor.pipeline;
+    await desktop.export.start({ ...settings, duration: totalFrames / settings.fps, audioWav, pixelFormat: bits === 10 ? 'yuv420p10le' : 'yuv420p' });
     started = true;
     const extras = { features, lyrics: project.lyrics, lyricStyle: project.lyricStyle };
-    const pixels = new Uint8Array(settings.width * settings.height * 4);
+    // One staging buffer is enough: the frame is copied out by the IPC call before it returns its promise.
+    const frameBytes = new Uint8Array(pipeline.frameBytes(bits));
+    const maxSends = Math.max(2, Math.min(16, Math.floor(SEND_BUDGET_BYTES / frameBytes.length)));
     const t0 = performance.now();
     let lastPreview = 0;
+    const timing = { prepare: 0, render: 0, read: 0, send: 0, wait: 0 };
+    let mark = performance.now();
+    const lap = (key: keyof typeof timing) => { const t = performance.now(); timing[key] += t - mark; mark = t; };
+
+    // Frames in flight: the GPU renders ahead while earlier frames are read back and encoded.
+    const reads: PendingRead[] = [];
+    const sends: Array<Promise<void>> = [];
+    let sent = 0;
+    const flushOne = async () => {
+      await pipeline.finishRead(reads.shift()!, frameBytes);
+      lap('read');
+      const send = desktop!.export.frame(frameBytes);
+      send.catch(() => undefined);
+      sends.push(send);
+      lap('send');
+      if (sends.length > maxSends) await sends.shift();
+      lap('wait');
+      sent++;
+      const now = performance.now();
+      const speed = sent / ((now - t0) / 1000);
+      onProgress({ frame: sent, totalFrames, speed, remaining: (totalFrames - sent) / Math.max(0.01, speed) });
+    };
 
     for (let frame = 0; frame < totalFrames; frame++) {
       if (signal.aborted) { await desktop.export.cancel(); return null; }
       const time = frame / settings.fps;
+      mark = performance.now();
       await compositor.prepare(time);
-      compositor.render(time, false, extras);
-      compositor.pipeline.readFrame(pixels);
-      const now = performance.now();
-      let preview: string | undefined;
-      if (now - lastPreview > 1000) {
+      lap('prepare');
+      compositor.render(time, false, extras, bits);
+      reads.push(pipeline.beginRead());
+      if (performance.now() - lastPreview > 1000) {
+        // About once a second, also draw the frame to the canvas for the progress thumbnail.
+        compositor.render(time, false, extras);
         previewCanvas.getContext('2d')!.drawImage(canvas, 0, 0, previewCanvas.width, previewCanvas.height);
-        preview = previewCanvas.toDataURL('image/jpeg', 0.7);
-        lastPreview = now;
+        const preview = previewCanvas.toDataURL('image/jpeg', 0.7);
+        lastPreview = performance.now();
+        const speed = sent / Math.max(0.001, (lastPreview - t0) / 1000);
+        onProgress({ frame: sent, totalFrames, speed, remaining: (totalFrames - sent) / Math.max(0.01, speed), preview });
       }
-      await desktop.export.frame(pixels);
-      const speed = (frame + 1) / ((now - t0) / 1000);
-      onProgress({ frame: frame + 1, totalFrames, speed, remaining: (totalFrames - frame - 1) / Math.max(0.01, speed), preview });
+      lap('render');
+      if (reads.length >= IN_FLIGHT) await flushOne();
     }
+    while (reads.length) await flushOne();
+    await Promise.all(sends);
+    const tFinish = performance.now();
     started = false;
-    return await desktop.export.finish();
+    const result = await desktop.export.finish();
+    const per = (ms: number) => (ms / totalFrames).toFixed(2);
+    console.log(`[export] ${totalFrames} frames ${settings.width}x${settings.height}@${settings.fps} ${settings.encoder}/${settings.quality}: `
+      + `prepare ${per(timing.prepare)} render ${per(timing.render)} read ${per(timing.read)} send ${per(timing.send)} wait ${per(timing.wait)} ms/frame, `
+      + `finish ${((performance.now() - tFinish) / 1000).toFixed(1)}s, total ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    return result;
   } catch (error) {
     if (started) await desktop.export.cancel().catch(() => undefined);
     throw error;

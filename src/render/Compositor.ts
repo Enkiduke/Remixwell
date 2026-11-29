@@ -3,6 +3,8 @@ import { LyricsRenderer } from '../lyrics/LyricsRenderer';
 import { layersAt, placeClips } from '../project/timeline';
 import type { MediaAsset, PlacedClip, Project } from '../project/types';
 import type { AudioFeatureSet, LyricsData, LyricStyle } from '../types';
+import { desktop, mediaUrl } from '../platform/desktop';
+import { ClipDecoder } from './ClipDecoder';
 import { GpuPipeline, type ClipRender } from './gpu/GpuPipeline';
 
 export interface FrameExtras {
@@ -42,6 +44,15 @@ export class Compositor {
   private lyricCanvas = document.createElement('canvas');
   /** Called when a video finishes seeking or an image finishes loading, so a paused preview can redraw. */
   onMediaReady?: () => void;
+  /**
+   * Export only: decode video clips in order with WebCodecs instead of seeking <video> elements (see ClipDecoder).
+   * A clip whose file that path can't handle (null in `decoders`) still uses seeking.
+   */
+  sequentialDecode = false;
+  private decoders = new Map<string, Promise<ClipDecoder | null>>();
+  private decoded = new Map<string, VideoFrame>();
+  private textureKeys = new Map<string, object>();
+  private decodedLogged = new Set<string>();
 
   constructor(canvas: HTMLCanvasElement) {
     const pipeline = GpuPipeline.create(canvas);
@@ -139,6 +150,7 @@ export class Compositor {
         const img = this.images.get(asset.id)!;
         if (!img.complete || img.naturalWidth === 0) await img.decode().catch(() => undefined);
       } else if (asset?.kind === 'video') {
+        if (this.sequentialDecode && await this.prepareDecoded(placed, asset, clipTime)) return;
         const video = this.video(placed.clip.id, asset);
         if (!video.paused) video.pause();
         if (video.readyState < 1) await once(video, 'loadedmetadata', 10000);
@@ -153,6 +165,56 @@ export class Compositor {
         if (video.readyState < 2) await once(video, 'canplay', 10000);
       }
     }));
+    if (this.sequentialDecode) {
+      // Clips the export has moved past free their decoder (and its hardware surfaces) right away.
+      for (const [id, pending] of this.decoders) {
+        const placed = this.placed.find((p) => p.clip.id === id);
+        if (placed && placed.end + 2 < time) {
+          this.decoders.delete(id);
+          this.decoded.delete(id);
+          void pending.then((decoder) => decoder?.close());
+        }
+      }
+    }
+  }
+
+  /** MP4 / MOV are demuxed directly; other containers on disk are first copied into an MP4 by ffmpeg. */
+  private async openDecoder(asset: MediaAsset, start: number, end: number) {
+    if (/\.(mp4|m4v|mov)$/i.test(asset.name)) {
+      const decoder = await ClipDecoder.open(asset.url, start, end);
+      if (decoder) return decoder;
+    }
+    const copy = asset.path && desktop ? await desktop.export.remux(asset.path) : null;
+    return copy ? ClipDecoder.open(mediaUrl(copy), start, end) : null;
+  }
+
+  /** Decodes the clip's frame for `clipTime` with its ClipDecoder. False when this clip has to use seeking. */
+  private async prepareDecoded(placed: PlacedClip, asset: MediaAsset, clipTime: number): Promise<boolean> {
+    const { clip } = placed;
+    let pending = this.decoders.get(clip.id);
+    if (!pending) {
+      const end = Math.min(asset.duration, clip.inPoint + clip.duration);
+      pending = this.openDecoder(asset, clip.inPoint, end).catch((error) => {
+        console.warn('[export] sequential decode unavailable, seeking instead', error);
+        return null;
+      });
+      this.decoders.set(clip.id, pending);
+    }
+    const decoder = await pending;
+    if (!decoder) return false;
+    if (!this.decodedLogged.has(clip.id)) { this.decodedLogged.add(clip.id); console.log(`[export] ${asset.name}: decoding in order (WebCodecs)`); }
+    let frame: VideoFrame | null = null;
+    try {
+      frame = await decoder.frameAt(this.videoTarget(placed, asset, clipTime).target);
+    } catch (error) {
+      // A decode error part-way through: finish this clip by seeking instead of failing the export.
+      console.warn(`[export] ${asset.name}: decoding failed, seeking instead`, error);
+      decoder.close();
+      this.decoders.set(clip.id, Promise.resolve(null));
+    }
+    if (!frame) { this.decoded.delete(clip.id); return false; }
+    this.decoded.set(clip.id, frame);
+    return true;
   }
 
   private clipInput(placed: PlacedClip, clipTime: number, playing: boolean, extras: FrameExtras, time: number): ClipRender {
@@ -160,8 +222,14 @@ export class Compositor {
     const asset = this.asset(clip.assetId);
     let media: ClipRender['media'] = null;
     let stamp = 0;
+    let mediaKey: object | undefined;
+    const decoded = this.sequentialDecode ? this.decoded.get(clip.id) : undefined;
     if (asset?.kind === 'image') media = this.image(asset);
-    else if (asset?.kind === 'video') {
+    else if (decoded) {
+      media = decoded;
+      stamp = decoded.timestamp;
+      mediaKey = this.textureKeys.get(clip.id) ?? this.textureKeys.set(clip.id, {}).get(clip.id);
+    } else if (asset?.kind === 'video') {
       const video = this.video(clip.id, asset);
       const { target, frozen } = this.videoTarget(placed, asset, clipTime);
       this.syncVideo(video, target, frozen, playing);
@@ -170,6 +238,7 @@ export class Compositor {
     return {
       media,
       mediaStamp: stamp,
+      mediaKey,
       transform: clip.transform,
       effects: clip.effects,
       clipTime,
@@ -179,8 +248,11 @@ export class Compositor {
     };
   }
 
-  /** Draws the frame at `time`. `playing` lets video elements free-run instead of seeking every frame. */
-  render(time: number, playing: boolean, extras: FrameExtras = {}) {
+  /**
+   * Draws the frame at `time`. `playing` lets video elements free-run instead of seeking every frame. With
+   * `encodeBits` the frame is packed for the encoder (see GpuPipeline.encode) instead of drawn to the canvas.
+   */
+  render(time: number, playing: boolean, extras: FrameExtras = {}, encodeBits?: 8 | 10) {
     if (!this.project || this.pipeline.lost) return;
     const layers = layersAt(this.placed, time);
     const active = new Set<string>();
@@ -203,7 +275,8 @@ export class Compositor {
       this.lyrics.render(time, extras.lyrics, extras.lyricStyle);
       overlay = this.lyricCanvas;
     }
-    this.pipeline.output(source, overlay);
+    if (encodeBits) this.pipeline.encode(source, overlay, encodeBits);
+    else this.pipeline.output(source, overlay);
   }
 
   pauseAll() {
@@ -211,6 +284,9 @@ export class Compositor {
   }
 
   dispose() {
+    for (const pending of this.decoders.values()) void pending.then((decoder) => decoder?.close());
+    this.decoders.clear();
+    this.decoded.clear();
     this.pauseAll();
     this.videos.clear();
     this.pipeline.dispose();
