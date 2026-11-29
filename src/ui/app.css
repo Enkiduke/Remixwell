@@ -209,7 +209,7 @@ input, textarea { user-select: text; }
 .seam.has { background: var(--accent); color: #fff; }
 .seam:hover { transform: scale(1.12); }
 .seam-span { position: absolute; top: 0; bottom: 0; background: rgba(123, 82, 244, .28); border-left: 1px dashed var(--accent-2); border-right: 1px dashed var(--accent-2); pointer-events: none; z-index: 1; }
-.drop-marker { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1px; background: var(--accent-2); border-radius: 2px; z-index: 4; }
+.drop-marker { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: var(--accent-2); border-radius: 2px; z-index: 4; }
 .audio-clip { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: #3a2a8c; overflow: hidden; }
 .audio-clip canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .audio-clip .clip-label { background: rgba(0,0,0,.35); }
@@ -347,3 +347,4 @@ input[type='color'].swatch { width: 34px; height: 24px; border: 1px solid var(--
 .export-summary > div { background: var(--surface-2); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; }
 .export-summary span { font-size: 11px; color: var(--text-3); }
 .dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-2); margin-left: -6px; }
+.snap-line { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px; background: #ffd84a; box-shadow: 0 0 4px rgba(255, 216, 74, .8); z-index: 6; pointer-events: none; }

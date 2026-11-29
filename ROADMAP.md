@@ -143,8 +143,19 @@ Everything above was tested with generated media. These checks may turn up bugs 
     0:00, the 0:00 tick and label, the first clip, the first lyric and the song all start at the same pixel, and the
     playhead seeked to the second clip's start sits on its edge. Clicking 8 ruler labels at three zooms seeked to
     exactly their times; Ctrl+wheel keeps the time under the pointer within 1 px. UI only, so no export check.
-- [ ] **Snapping** (playhead, cuts, clip edges, lyric line starts) for clip drags, trims, the playhead and drops; a
+- [x] **Snapping** (playhead, cuts, clip edges, lyric line starts) for clip drags, trims, the playhead and drops; a
   snap line; Alt drags without snapping.
+  - Done 2026-11-28 (`src/project/snap.ts`, 8 px at any zoom). A trimmed edge snaps to the playhead, lyric line
+    starts, the song's end and the cuts before the clip (later cuts slide with the trim); scrubbing snaps the playhead
+    to cuts, lyric starts and the song's end; a moved or dropped clip can only land on a cut, so the snap line sits on
+    its drop marker. A yellow line runs through every track at the snap; Alt turns it off. The trim preview now
+    applies the store's limits (a video can't stretch past its source) and slides the later clips along, so what you
+    see while dragging is what you get on release. Also fixed: an edit made within a second of an undo merged into
+    the wrong undo step (unit-tested). Checked in the browser on your media by driving pointer events and reading the
+    store and element positions: right edge to 3.12 s with the playhead at 3.0 → 3.000 s (line at 3.0); with Alt →
+    3.12 s, no line; to 5.5 s → the lyric start 5.6 s; second clip's left edge → 5.6 s (in-point 0.6 s); last clip
+    to the playhead at 21 s; scrub at 14.85 s → the 15 s cut (Alt: 14.85); a 10 s video can't be stretched; each
+    undone cleanly. UI only (same store actions as before), so no export check.
 - [ ] **Copy/paste clips:** Ctrl+C / Ctrl+V at the playhead, Ctrl+D duplicates; keeps effects, framing, volume and
   transition.
 - [ ] **Select several clips** (Ctrl/Shift+click, a box on the video track); delete, move or copy them together.

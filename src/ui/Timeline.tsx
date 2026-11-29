@@ -7,15 +7,17 @@ import { setPreviewMode, useMastering } from '../mastering/controller';
 import type { LyricLine } from '../types';
 import { useEditor } from '../project/store';
 import { formatTime, placeClips, projectDuration, effectiveTransitionDuration } from '../project/timeline';
+import { SNAP_PX, snapTargets, snapTime, type SnapSources } from '../project/snap';
 import { DND, transitionLabel } from '../project/transitions';
-import type { MediaAsset, PlacedClip, Transition } from '../project/types';
+import { MIN_CLIP_DURATION, type MediaAsset, type PlacedClip, type Transition } from '../project/types';
 import { splitAtPlayhead } from './commands';
 import { importAndAdd } from './SidePanel';
 import { TIMELINE_ORIGIN, clientToContentX, scrollToKeep, timeToX as scaleX, xToTime as scaleT } from './timelineScale';
 
 type Drag =
   | { kind: 'move'; clipId: string; startX: number; dx: number; dropIndex: number | null }
-  | { kind: 'trim'; clipId: string; edge: 'left' | 'right'; startX: number; dx: number };
+  /** `delta`: seconds the dragged edge has moved (snapped). */
+  | { kind: 'trim'; clipId: string; edge: 'left' | 'right'; startX: number; delta: number };
 
 export function Timeline() {
   const project = useEditor((s) => s.project);
@@ -26,6 +28,8 @@ export function Timeline() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [activeSeam, setActiveSeam] = useState<number | null>(null);
+  /** Time a drag is snapped to, drawn as the snap line. */
+  const [snapLine, setSnapLine] = useState<number | null>(null);
 
   const placed = useMemo(() => placeClips(project.clips), [project.clips]);
   const duration = projectDuration(project);
@@ -85,13 +89,30 @@ export function Timeline() {
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // ---- scrubbing
+  // ---- snapping (hold Alt to drag freely)
+  const songEnd = () => {
+    const { project: p } = useEditor.getState();
+    const asset = p.audio && p.assets.find((a) => a.id === p.audio!.assetId);
+    return asset ? p.audio!.offset + asset.duration : undefined;
+  };
+  const targets = (extra: Partial<SnapSources> = {}) =>
+    snapTargets({ placed, lyrics: useEditor.getState().project.lyrics?.lines, songEnd: songEnd(), ...extra });
+  /** Snaps a time to `list` unless Alt is held, and shows or hides the snap line. */
+  const snapTo = (time: number, list: number[], free: boolean) => {
+    const snapped = free ? { time, target: null } : snapTime(time, list, SNAP_PX / zoom);
+    setSnapLine(snapped.target);
+    return snapped.time;
+  };
+
+  // ---- scrubbing (the playhead snaps to cuts, lyric starts and the song's end)
+  const scrubTime = (e: { clientX: number; altKey: boolean }, list: number[]) => snapTo(xToTime(e.clientX), list, e.altKey);
   const startScrub = (event: ReactPointerEvent) => {
     if (event.button !== 0) return;
     player.pause();
-    player.seek(xToTime(event.clientX));
-    const move = (e: PointerEvent) => player.seek(xToTime(e.clientX));
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    const list = targets();
+    player.seek(scrubTime(event, list));
+    const move = (e: PointerEvent) => player.seek(scrubTime(e, list));
+    const up = () => { setSnapLine(null); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
@@ -104,26 +125,37 @@ export function Timeline() {
     const startX = event.clientX;
     let current: Drag = kind === 'move'
       ? { kind: 'move', clipId: p.clip.id, startX, dx: 0, dropIndex: null }
-      : { kind: 'trim', clipId: p.clip.id, edge: kind, startX, dx: 0 };
+      : { kind: 'trim', clipId: p.clip.id, edge: kind, startX, delta: 0 };
+    // A trimmed edge snaps to the playhead, lyric starts, the song's end and the cuts before this clip (later cuts
+    // slide with the trim on the magnetic track). A moved clip can only land on a cut: its drop marker shows where.
+    const edgeTargets = kind === 'move' ? [] : targets({ playhead: player.time(), cutsUpTo: p.start });
+    const edgeStart = kind === 'right' ? p.end : p.start;
     let moved = false;
     const move = (e: PointerEvent) => {
       const dx = e.clientX - startX;
       if (!moved && Math.abs(dx) < 4) return;
       moved = true;
-      current = current.kind === 'move'
-        ? { ...current, dx, dropIndex: insertionIndex(xToTime(e.clientX)) }
-        : { ...current, dx };
+      if (current.kind === 'move') {
+        const dropIndex = insertionIndex(xToTime(e.clientX));
+        current = { ...current, dx, dropIndex };
+        setSnapLine(markerTime(placed, dropIndex));
+      } else {
+        const delta = snapTo(edgeStart + dx / zoom, edgeTargets, e.altKey) - edgeStart;
+        current = { ...current, delta: clampTrim(p, current.edge, delta) };
+        if (current.delta !== delta) setSnapLine(null);
+      }
       setDrag(current);
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       setDrag(null);
-      if (!moved) { if (kind === 'move') player.seek(xToTime(startX)); return; }
+      setSnapLine(null);
+      if (!moved) { if (kind === 'move') player.seek(snapTo(xToTime(startX), targets(), event.altKey)); setSnapLine(null); return; }
       const state = useEditor.getState();
       if (current.kind === 'move' && current.dropIndex !== null) state.moveClip(current.clipId, current.dropIndex);
       else if (current.kind === 'trim') {
-        const delta = current.dx / zoom;
+        const delta = current.delta;
         if (current.edge === 'right') state.setClipDuration(current.clipId, p.clip.duration + delta);
         else state.trimClipStart(current.clipId, delta);
       }
@@ -132,13 +164,29 @@ export function Timeline() {
     window.addEventListener('pointerup', up);
   };
 
+  /** The same limits the store applies: at least MIN_CLIP_DURATION, and video can't run past either end of its source. */
+  const clampTrim = (p: PlacedClip, edge: 'left' | 'right', delta: number) => {
+    const asset = useEditor.getState().project.assets.find((a) => a.id === p.clip.assetId);
+    const isVideo = asset?.kind === 'video';
+    if (edge === 'right') {
+      const max = isVideo ? asset.duration - p.clip.inPoint : Infinity;
+      return Math.max(MIN_CLIP_DURATION, Math.min(max, p.clip.duration + delta)) - p.clip.duration;
+    }
+    return Math.max(isVideo ? -p.clip.inPoint : -Infinity, Math.min(p.clip.duration - MIN_CLIP_DURATION, delta));
+  };
+
+  // While a right edge is trimmed, the clips after it slide with it, as they will on release (magnetic track).
+  const trimmedIndex = drag?.kind === 'trim' && drag.edge === 'right' ? placed.findIndex((p) => p.clip.id === drag.clipId) : -1;
+  const ripple = (p: PlacedClip) => (trimmedIndex >= 0 && p.index > trimmedIndex && drag?.kind === 'trim' ? drag.delta * zoom : 0);
+
   // Clip geometry including an in-progress trim.
   const geometry = (p: PlacedClip) => {
-    let left = timeToX(p.start);
+    let left = timeToX(p.start) + ripple(p);
     let width = p.clip.duration * zoom;
     if (drag?.kind === 'trim' && drag.clipId === p.clip.id) {
-      if (drag.edge === 'right') width = Math.max(0.25 * zoom, width + drag.dx);
-      else { const d = Math.min(drag.dx, width - 0.25 * zoom); left += d; width -= d; }
+      const dx = drag.delta * zoom;
+      if (drag.edge === 'right') width += dx;
+      else { left += dx; width -= dx; }
     }
     return { left, width };
   };
@@ -213,7 +261,7 @@ export function Timeline() {
             })}
             {placed.slice(1).map((p) => (
               <Seam
-                key={`seam-${p.clip.id}`} placed={p} prev={placed[p.index - 1]} zoom={zoom} x={timeToX(p.start)}
+                key={`seam-${p.clip.id}`} placed={p} prev={placed[p.index - 1]} zoom={zoom} x={timeToX(p.start) + ripple(p)}
                 active={activeSeam === p.index}
                 onActivate={() => { setActiveSeam(p.index); editor.selectClip(p.clip.id); editor.setPanel('transitions'); }}
                 onDropTransition={(t) => editor.setTransition(p.clip.id, t)}
@@ -245,6 +293,7 @@ export function Timeline() {
           </div>
 
           <Playhead zoom={zoom} scrollRef={scrollRef} />
+          {snapLine !== null && <div className="snap-line" style={{ left: timeToX(snapLine) }} />}
         </div>
       </div>
     </section>

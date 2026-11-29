@@ -145,11 +145,13 @@ export const useEditor = create<EditorState>((set, get) => {
     undo: () => {
       const { past, project, future } = get();
       if (past.length === 0) return;
+      lastMerge = { key: '', at: 0 };
       set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] });
     },
     redo: () => {
       const { past, project, future } = get();
       if (future.length === 0) return;
+      lastMerge = { key: '', at: 0 };
       set({ project: future[0], past: [...past, project], future: future.slice(1) });
     },
     rename: (name) => commit((p) => ({ ...p, name }), 'rename'),

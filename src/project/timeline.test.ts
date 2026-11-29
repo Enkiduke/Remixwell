@@ -67,6 +67,19 @@ describe('editor store', () => {
     expect(useEditor.getState().project.clips[2]).toMatchObject({ duration: 6, inPoint: 4 });
   });
 
+  it('starts a new undo step for an edit right after an undo', () => {
+    const s = useEditor.getState();
+    s.addAssets([image]);
+    s.addToTimeline('img');
+    const id = useEditor.getState().project.clips[0].id;
+    useEditor.getState().setClipDuration(id, 3);
+    useEditor.getState().undo();
+    useEditor.getState().setClipDuration(id, 4); // same merge key, well within a second
+    expect(useEditor.getState().project.clips[0].duration).toBe(4);
+    useEditor.getState().undo();
+    expect(useEditor.getState().project.clips[0].duration).toBe(5);
+  });
+
   it('reorders clips', () => {
     const s = useEditor.getState();
     s.addAssets([image, video]);
