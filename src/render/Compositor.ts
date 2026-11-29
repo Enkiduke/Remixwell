@@ -179,13 +179,26 @@ export class Compositor {
   }
 
   /** MP4 / MOV are demuxed directly; other containers on disk are first copied into an MP4 by ffmpeg. */
-  private async openDecoder(asset: MediaAsset, start: number, end: number) {
+  private async openDecoder(asset: MediaAsset, start: number, end: number): Promise<ClipDecoder | null> {
+    let reason = 'not an MP4/MOV file';
     if (/\.(mp4|m4v|mov)$/i.test(asset.name)) {
-      const decoder = await ClipDecoder.open(asset.url, start, end);
-      if (decoder) return decoder;
+      const opened = await ClipDecoder.open(asset.url, start, end);
+      if (typeof opened !== 'string') return opened;
+      reason = opened;
     }
-    const copy = asset.path && desktop ? await desktop.export.remux(asset.path) : null;
-    return copy ? ClipDecoder.open(mediaUrl(copy), start, end) : null;
+    // Other containers (or an MP4 mp4box couldn't use as is) get one try as a stream-copied MP4.
+    if (reason === 'not an MP4/MOV file' || reason === 'the MP4/MOV could not be parsed') {
+      const copy = asset.path && desktop ? await desktop.export.remux(asset.path) : null;
+      if (copy) {
+        const opened = await ClipDecoder.open(mediaUrl(copy), start, end);
+        if (typeof opened !== 'string') return opened;
+        reason = opened;
+      } else if (reason === 'not an MP4/MOV file') {
+        reason = 'not an MP4/MOV file and it could not be remuxed';
+      }
+    }
+    console.log(`[export] ${asset.name}: seeking instead of decoding in order (${reason})`);
+    return null;
   }
 
   /** Decodes the clip's frame for `clipTime` with its ClipDecoder. False when this clip has to use seeking. */

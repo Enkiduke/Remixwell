@@ -49,13 +49,23 @@ priority order. Each item has a short "done when" so it can be picked up cold. U
 
 Everything above was tested with generated media. These checks may turn up bugs that outrank everything below.
 
-- [ ] **Your own footage end to end.**
+- [x] **Your own footage end to end.**
   - Use phone clips (H.264 and HEVC, portrait, 30/60 fps), a camera MOV, and a long song.
   - Done when they import, preview and export correctly. The export log should show "decoding in order (WebCodecs)"
     for each clip, or a known fallback reason.
+  - 2026-11-28: run with the MARLOWE folder (two 1080p24 H.264 clips with AAC, two 5504×3072 photos, a 4:37 WAV) plus
+    variants made from those clips with ffmpeg: portrait H.264 30 fps, HEVC 60 fps with a 90° matrix, H.264 with a
+    90° matrix, and a MOV with PCM audio. All imported; the 4:37 export (8314 frames, 1080p30 x264) took 210 s. Each
+    clip logs its decode path; the two rotated ones fell back to seeking ("rotated or mirrored track", P1 item 2) but
+    came out the same way up as ffmpeg's own rotation. The self-test now takes any list of files (README).
 - [ ] **Export panel by hand:** the Save dialog, Cancel partway (the partial file should be deleted), and the Play and
   Show in folder buttons.
-- [ ] **Save, close, reopen** a project with real media: everything relinks, and the mastering settings come back.
+  - Cancel: fixed and checked by the self-test (`"checks":true`). It used to leave the partial file behind on Windows,
+    because the file was deleted while ffmpeg still had it open. The Save dialog, Play and Show in folder still need a
+    hand check.
+- [x] **Save, close, reopen** a project with real media: everything relinks, and the mastering settings come back.
+  - Checked by the self-test (`"checks":true`): 9/9 assets relinked, clips identical, mastering strength restored, song
+    reloaded. Not checked: closing and restarting the app in between.
 
 ## P1: core gaps
 

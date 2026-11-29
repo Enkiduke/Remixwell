@@ -38,13 +38,16 @@ export class ClipDecoder {
     wake?.();
   }
 
-  /** Opens `url` for decoding the source range [start, end] seconds. Null when this path can't be used. */
-  static async open(url: string, start: number, end: number): Promise<ClipDecoder | null> {
-    if (typeof VideoDecoder === 'undefined') return null;
+  /**
+   * Opens `url` for decoding the source range [start, end] seconds. When this path can't be used, returns the reason
+   * (a short phrase for the export log) and the caller seeks instead.
+   */
+  static async open(url: string, start: number, end: number): Promise<ClipDecoder | string> {
+    if (typeof VideoDecoder === 'undefined') return 'WebCodecs is not available';
     const response = await fetch(url).catch(() => null);
-    if (!response?.ok || !response.body) return null;
+    if (!response?.ok || !response.body) return 'the file could not be read';
     // The whole file passes through memory once; leave very large files to the <video> path.
-    if (Number(response.headers.get('content-length') ?? 0) > MAX_BYTES) { void response.body.cancel(); return null; }
+    if (Number(response.headers.get('content-length') ?? 0) > MAX_BYTES) { void response.body.cancel(); return 'file is over 2 GB'; }
     // Keep media data that arrives before the index (moov at the end, as ffmpeg and many cameras write it).
     const file = createFile(true);
     let failed = false;
@@ -69,9 +72,10 @@ export class ClipDecoder {
       file.appendBuffer(chunk);
     }
     file.flush();
-    if (failed || !track || samples.length === 0) return null;
+    if (failed) return 'the MP4/MOV could not be parsed';
+    if (!track || samples.length === 0) return 'no video track';
     const m = track.matrix as unknown as ArrayLike<number> | undefined;
-    if (m && (m[0] !== 65536 || m[1] !== 0 || m[3] !== 0 || m[4] !== 65536)) return null; // rotated / mirrored
+    if (m && (m[0] !== 65536 || m[1] !== 0 || m[3] !== 0 || m[4] !== 65536)) return 'rotated or mirrored track';
 
     const trak = file.getTrackById(track.id);
     let description: Uint8Array | undefined;
@@ -92,7 +96,7 @@ export class ClipDecoder {
       hardwareAcceleration: 'prefer-hardware',
     };
     const support = await VideoDecoder.isConfigSupported(config).catch(() => null);
-    if (!support?.supported) return null;
+    if (!support?.supported) return `codec ${config.codec} is not supported by WebCodecs here`;
 
     // Keep samples from the last keyframe at or before `start` up to the first keyframe past `end` (decode order).
     const scale = samples[0].timescale;

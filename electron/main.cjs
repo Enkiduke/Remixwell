@@ -61,7 +61,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('export:start', async (_event, options) => {
-    if (job) job.cancel();
+    if (job) { const old = job; job = null; await old.cancel(); }
     const info = await probe(process.resourcesPath);
     if (!info.ffmpeg) throw new Error('ffmpeg was not found. Install ffmpeg or place ffmpeg.exe in the app folder.');
     job = new ExportJob(info.ffmpeg, options);
@@ -80,7 +80,7 @@ function registerIpc() {
     return current.finish();
   });
 
-  ipcMain.handle('export:cancel', () => { job?.cancel(); job = null; });
+  ipcMain.handle('export:cancel', async () => { const current = job; job = null; await current?.cancel(); });
   ipcMain.handle('export:remux', (_event, filePath) => remuxForDecode(process.resourcesPath, filePath));
 
   ipcMain.handle('shell:reveal', (_event, filePath) => shell.showItemInFolder(filePath));
@@ -170,6 +170,6 @@ app.whenReady().then(() => {
 app.on('will-quit', cleanupRemuxed);
 
 app.on('window-all-closed', () => {
-  job?.cancel();
+  void job?.cancel();
   if (process.platform !== 'darwin') app.quit();
 });

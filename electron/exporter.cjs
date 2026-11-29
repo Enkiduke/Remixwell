@@ -124,10 +124,17 @@ class ExportJob {
     return { outputPath: this.options.outputPath, size };
   }
 
-  cancel() {
+  /**
+   * Stops ffmpeg and deletes the partial file. Waits for ffmpeg to exit first: on Windows the file can't be deleted
+   * while the process still has it open (it was silently left behind), and a just-exited handle can linger briefly.
+   */
+  async cancel() {
     try { this.proc.stdin.destroy(); this.proc.kill(); } catch { /* already gone */ }
+    await Promise.race([this.exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
     this.cleanup();
-    try { fs.rmSync(this.options.outputPath, { force: true }); } catch { /* ignore */ }
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try { fs.rmSync(this.options.outputPath, { force: true }); return; } catch { await new Promise((resolve) => setTimeout(resolve, 100)); }
+    }
   }
 
   cleanup() {

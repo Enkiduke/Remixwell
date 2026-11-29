@@ -16,7 +16,7 @@ type ExportStatus =
   | { kind: 'done'; outputPath: string; size: number; seconds: number }
   | { kind: 'error'; message: string };
 
-const useExport = create<{ status: ExportStatus; probe: ProbeResult | null }>(() => ({ status: { kind: 'idle' }, probe: null }));
+export const useExport = create<{ status: ExportStatus; probe: ProbeResult | null }>(() => ({ status: { kind: 'idle' }, probe: null }));
 
 const RESOLUTIONS = [
   { value: '720', label: '720p' }, { value: '1080', label: '1080p' }, { value: '1440', label: '1440p' }, { value: '2160', label: '4K' },

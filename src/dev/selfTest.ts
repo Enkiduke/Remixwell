@@ -2,7 +2,9 @@
 // media, masters the song, exports it through the real export path, saves the project next to it, then quits.
 import { renderMaster, useMastering } from '../mastering/controller';
 import { desktop, mediaUrl, type ExportQuality } from '../platform/desktop';
-import { serializeProject } from '../project/file';
+import { openProjectFromJson, serializeProject } from '../project/file';
+import { player } from '../player/player';
+import { useExport } from '../ui/ExportPanel';
 import { importFiles } from '../project/media';
 import { useEditor } from '../project/store';
 import type { MediaAsset } from '../project/types';
@@ -62,14 +64,19 @@ function makeSong(seconds: number): File {
 }
 
 export interface SelfTestOptions {
-  /** Files on disk to use instead of generated media, so runs are repeatable and comparable. */
-  media?: { photo: string; clip: string; webm: string; song: string };
+  /**
+   * Files on disk to use instead of generated media, so runs are repeatable and comparable. Either the fixed set, or
+   * `files`: any photos and video clips (placed on the timeline in order) plus one song.
+   */
+  media?: { photo: string; clip: string; webm: string; song: string } | { files: string[] };
   res?: '720' | '1080' | '1440' | '2160';
   fps?: number;
   encoder?: string;
   quality?: ExportQuality;
   /** Force the old <video>-seeking path, for comparison. */
   seek?: boolean;
+  /** Also cancel a second export part-way (its file must be gone) and reopen the saved project (all media relinked). */
+  checks?: boolean;
 }
 
 async function importPaths(paths: string[]): Promise<MediaAsset[]> {
@@ -92,7 +99,14 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
     log('building media');
     const s = useEditor.getState();
     s.rename('Self test');
-    if (options.media) {
+    if (options.media && 'files' in options.media) {
+      // Real media: every photo and clip in order, the audio file as the song.
+      const assets = await importPaths(options.media.files);
+      for (const a of assets) log(`imported ${a.kind} ${a.name}: ${a.width}x${a.height}${a.duration ? `, ${a.duration.toFixed(2)}s` : ''}`);
+      for (const a of assets) if (a.kind !== 'audio') s.addToTimeline(a.id);
+      const song = assets.find((a) => a.kind === 'audio');
+      if (song) s.addToTimeline(song.id);
+    } else if (options.media) {
       // Repeatable run: photo, a real H.264 clip, a WebM clip, photo again.
       const { photo, clip, webm, song } = options.media;
       const [p, c, w, a] = await importPaths([photo, clip, webm, song]);
@@ -103,9 +117,8 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
     }
     let clips = useEditor.getState().project.clips;
     s.updateClip(clips[0].id, { duration: 3, transform: { ...clips[0].transform, motion: 'zoomIn' } });
-    s.setTransition(clips[1].id, { type: 'crossfade', duration: 0.8 });
-    s.setTransition(clips[2].id, { type: 'circle', duration: 0.8 });
-    if (clips[3]) s.setTransition(clips[3].id, { type: 'slideLeft', duration: 0.8 });
+    const looks = ['crossfade', 'circle', 'slideLeft', 'dipBlack', 'wipeLeft'] as const;
+    for (let i = 1; i < clips.length; i++) s.setTransition(clips[i].id, { type: looks[(i - 1) % looks.length], duration: 0.8 });
     s.addEffect(clips[0].id, 'vignette');
     clips = useEditor.getState().project.clips;
     s.setLyrics({ lines: [
@@ -114,12 +127,21 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
       { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },
     ] });
     log(`project: ${clips.length} clips, ${clips.map((c) => c.duration.toFixed(2)).join('+')}s`);
+    let at = 0;
+    for (const c of clips) {
+      const a = useEditor.getState().project.assets.find((x) => x.id === c.assetId)!;
+      log(`clip ${a.name} at ${at.toFixed(3)}s, in ${c.inPoint.toFixed(3)}s, length ${c.duration.toFixed(3)}s, transition ${c.transitionIn?.type ?? 'none'} ${c.transitionIn?.duration ?? 0}s`);
+      at += c.duration;
+    }
 
-    // Wait until the song is loaded and measured, then master it.
-    for (let i = 0; i < 150 && useMastering.getState().analysis.inputLufs === null; i++) await new Promise((r) => setTimeout(r, 100));
-    await renderMaster();
-    const m = useMastering.getState();
-    log(`master: ${m.renderState.status} in ${m.analysis.inputLufs?.toFixed(1)} → out ${m.analysis.outputLufs?.toFixed(1)} LUFS`);
+    // Wait until the song is loaded and measured, then master it (with a non-default setting the reopen check looks for).
+    if (useEditor.getState().project.audio) {
+      for (let i = 0; i < 300 && useMastering.getState().analysis.inputLufs === null; i++) await new Promise((r) => setTimeout(r, 100));
+      if (options.checks) useMastering.setState((st) => ({ settings: { ...st.settings, strength: 0.73 } }));
+      await renderMaster();
+      const m = useMastering.getState();
+      log(`master: ${m.renderState.status} in ${m.analysis.inputLufs?.toFixed(1)} → out ${m.analysis.outputLufs?.toFixed(1)} LUFS`);
+    }
 
     const t0 = performance.now();
     let lastPct = -1;
@@ -135,8 +157,36 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
     if (!result) return fail('export returned nothing');
     log(`export ok: ${result.size} bytes in ${((performance.now() - t0) / 1000).toFixed(1)}s → ${result.outputPath}`);
 
-    const saved = await desktop!.project.save({ json: serializeProject(useEditor.getState().project), filePath: outputPath.replace(/\.mp4$/i, '.remixwell'), name: 'Self test' });
+    const json = serializeProject(useEditor.getState().project);
+    const saved = await desktop!.project.save({ json, filePath: outputPath.replace(/\.mp4$/i, '.remixwell'), name: 'Self test' });
     log(`project saved: ${saved}`);
+
+    if (options.checks) {
+      // Cancel part-way: the partial file must be deleted.
+      const cancelPath = outputPath.replace(/\.mp4$/i, '-cancelled.mp4');
+      const watcher = setInterval(() => {
+        const st = useExport.getState().status;
+        if (st.kind === 'running' && st.progress && st.progress.frame / st.progress.totalFrames > 0.3) st.controller.abort();
+      }, 100);
+      const cancelled = await startExport({ res: '1080', fps: 30, encoder: options.encoder ?? 'x264', quality: 'high' }, cancelPath);
+      clearInterval(watcher);
+      const left = await desktop!.fileExists(cancelPath);
+      log(`cancel check: export returned ${cancelled ? 'a file' : 'nothing'}, partial file ${left ? 'STILL THERE' : 'deleted'}`);
+      if (cancelled || left) return fail('cancelled export left a file behind');
+
+      // Reopen the saved project: every asset relinks, the mastering settings come back, the song reloads.
+      const before = useEditor.getState().project;
+      useEditor.getState().loadProject({ ...before, assets: [], clips: [], audio: null }, null);
+      useMastering.setState((st) => ({ settings: { ...st.settings, strength: 0.5 } }));
+      const missing = await openProjectFromJson(json, saved);
+      const after = useEditor.getState().project;
+      for (let i = 0; i < 300 && after.audio && Math.abs(player.audio.duration - (after.assets.find((a) => a.id === after.audio!.assetId)?.duration ?? 0)) > 0.5; i++) await new Promise((r) => setTimeout(r, 100));
+      const sameClips = JSON.stringify(after.clips) === JSON.stringify(before.clips);
+      const strength = useMastering.getState().settings.strength;
+      log(`reopen check: ${after.assets.length}/${before.assets.length} assets, missing [${missing.join(', ')}], clips ${sameClips ? 'identical' : 'DIFFERENT'}, `
+        + `mastering strength ${strength}, song loaded ${player.audio.duration.toFixed(2)}s`);
+      if (missing.length || after.assets.length !== before.assets.length || !sameClips || (before.audio && strength !== 0.73)) return fail('reopened project differs');
+    }
     log('DONE');
     await desktop!.quit();
   } catch (error) {
