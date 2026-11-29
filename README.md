@@ -10,6 +10,8 @@ npm install
 npm run app      # desktop app (Vite dev server + Electron)
 npm run dev      # browser only, http://127.0.0.1:5173
 npm test
+npm run pack     # no-install app: release/win-unpacked/Remixwell.exe (copy the whole folder anywhere)
+npm run portable # single self-extracting Remixwell .exe in release/ (slower to start)
 npm run dist     # Windows installer in release/
 ```
 
