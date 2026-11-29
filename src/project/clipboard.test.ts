@@ -23,7 +23,7 @@ describe('paste position', () => {
 
 describe('copying clips', () => {
   beforeEach(() => {
-    useEditor.setState({ project: emptyProject(), past: [], future: [], selectedClipId: null });
+    useEditor.setState({ project: emptyProject(), past: [], future: [], selectedClipId: null, selectedClipIds: [] });
     const s = useEditor.getState();
     s.addAssets([video]);
     s.addToTimeline('vid');

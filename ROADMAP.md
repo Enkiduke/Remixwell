@@ -168,7 +168,18 @@ Everything above was tested with generated media. These checks may turn up bugs 
     clips, exported lossless at 1080p30: the video copy's frames are bit-identical to the original's (276/276
     framemd5); the photo copy is 48–81 dB PSNR from the original, because its vignette is audio-reactive and different
     music plays under it.
-- [ ] **Select several clips** (Ctrl/Shift+click, a box on the video track); delete, move or copy them together.
+- [x] **Select several clips** (Ctrl/Shift+click, a box on the video track); delete, move or copy them together.
+  - Done 2026-11-28. Ctrl+click toggles a clip, Shift+click selects the range from the last-clicked clip, Ctrl+A
+    selects all, Esc clears. A box dragged from any empty spot (below the tracks, the video track past the last clip,
+    gaps in the lyric row) selects every clip under its span once it reaches the video track; Ctrl/Shift adds. Grabbing
+    a selected clip drags the whole selection (they land together, in order); a plain click on it selects just it.
+    Delete, Ctrl+C/V and Ctrl+D act on the selection, each one undo step; the toolbar shows "N clips selected". The
+    properties panel shows the last-clicked clip. Undo drops removed clips from the selection.
+    Checked: unit tests (toggle, range, group delete/move/undo, no-op move); in the browser on 5 clips of your media
+    via pointer and key events: Ctrl+click on/off, Shift range, group drag to the end, undo, collapse on click, Delete
+    3 clips and undo, copy 2 and paste, four box drags (two clips, nothing when the box misses the video track, from
+    the empty track end, Shift adds), click-to-clear. Export: not run separately; group edits produce the same plain
+    clip list that single moves/deletes and the copies self-test already export.
 - [ ] **Ripple-delete options:** close the gap (today's magnetic behaviour) vs. leave a gap or black hold.
 - [ ] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.
 

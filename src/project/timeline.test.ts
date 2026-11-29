@@ -39,7 +39,7 @@ describe('editor store', () => {
   const video: MediaAsset = { id: 'vid', name: 'v.mp4', kind: 'video', url: '', width: 100, height: 100, duration: 10 };
   const song: MediaAsset = { id: 'song', name: 's.wav', kind: 'audio', url: '', width: 0, height: 0, duration: 200 };
 
-  beforeEach(() => useEditor.setState({ project: emptyProject(), past: [], future: [], selectedClipId: null }));
+  beforeEach(() => useEditor.setState({ project: emptyProject(), past: [], future: [], selectedClipId: null, selectedClipIds: [] }));
 
   it('adds, splits, trims and undoes', () => {
     const s = useEditor.getState();

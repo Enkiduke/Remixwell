@@ -40,7 +40,10 @@ interface EditorState {
   savedProject: Project;
   past: Project[];
   future: Project[];
+  /** The clip the properties panel shows: the last one clicked. Always one of `selectedClipIds` (or null). */
   selectedClipId: string | null;
+  /** Every selected clip (Ctrl/Shift+click or a box on the timeline). */
+  selectedClipIds: string[];
   panel: PanelId;
   panelOpen: boolean;
   /** Pixels per second on the timeline. */
@@ -51,7 +54,14 @@ interface EditorState {
   newProject(): void;
   markSaved(path: string | null): void;
   setPanelOpen(open: boolean): void;
+  /** Selects just this clip (or nothing). */
   selectClip(id: string | null): void;
+  /** Replaces the selection; `primary` defaults to the last id. */
+  setSelection(ids: string[], primary?: string | null): void;
+  /** Ctrl+click: adds or removes one clip. */
+  toggleClipSelection(id: string): void;
+  /** Shift+click: every clip from the last-clicked one to this one, in timeline order. */
+  selectClipRange(id: string): void;
   setZoom(zoom: number): void;
   undo(): void;
   redo(): void;
@@ -65,7 +75,14 @@ interface EditorState {
   /** Appends (or inserts) a clip of the asset; audio assets become the song instead. */
   addToTimeline(assetId: string, index?: number): void;
   removeClip(id: string): void;
+  /** Removes several clips in one undo step (the track closes up). */
+  removeClips(ids: string[]): void;
   moveClip(id: string, toIndex: number): void;
+  /**
+   * Moves several clips together, in their timeline order, to the slot before the clip now at `toIndex` (or the end).
+   * They end up next to each other.
+   */
+  moveClips(ids: string[], toIndex: number): void;
   splitClip(id: string, clipTime: number): void;
   setClipDuration(id: string, duration: number): void;
   /** Moves the clip's start by `delta` seconds (trim from the left). */
@@ -127,6 +144,17 @@ export const useEditor = create<EditorState>((set, get) => {
     lastMerge = { key: mergeKey ?? '', at: now };
     set({ project: next, past: merge ? past : [...past.slice(-HISTORY_LIMIT + 1), project], future: [] });
   };
+  /** Selection state for these ids (primary: `primary` if given and selected, else the last). */
+  const selection = (ids: string[], primary?: string | null) => {
+    const unique = [...new Set(ids)];
+    return { selectedClipIds: unique, selectedClipId: primary && unique.includes(primary) ? primary : unique[unique.length - 1] ?? null };
+  };
+  /** Drops clips that no longer exist from the selection. */
+  const pruneSelection = () => {
+    const { project, selectedClipIds, selectedClipId } = get();
+    const live = selectedClipIds.filter((id) => project.clips.some((clip) => clip.id === id));
+    if (live.length !== selectedClipIds.length) set(selection(live, selectedClipId));
+  };
   const mapClip = (id: string, fn: (clip: VideoClip, project: Project) => VideoClip, mergeKey?: string) =>
     commit((project) => ({ ...project, clips: project.clips.map((clip) => (clip.id === id ? fn(clip, project) : clip)) }), mergeKey);
 
@@ -138,28 +166,46 @@ export const useEditor = create<EditorState>((set, get) => {
     past: [],
     future: [],
     selectedClipId: null,
+    selectedClipIds: [],
     panel: 'media',
     panelOpen: true,
     zoom: 40,
 
     setPanel: (panel) => set({ panel, panelOpen: true }),
-    loadProject: (project, path) => set({ project, savedProject: project, projectPath: path, past: [], future: [], selectedClipId: null }),
-    newProject: () => { const project = emptyProject(); set({ project, savedProject: project, projectPath: null, past: [], future: [], selectedClipId: null }); },
+    loadProject: (project, path) => set({ project, savedProject: project, projectPath: path, past: [], future: [], ...selection([]) }),
+    newProject: () => { const project = emptyProject(); set({ project, savedProject: project, projectPath: null, past: [], future: [], ...selection([]) }); },
     markSaved: (path) => set((s) => ({ savedProject: s.project, projectPath: path ?? s.projectPath })),
     setPanelOpen: (panelOpen) => set({ panelOpen }),
-    selectClip: (id) => set({ selectedClipId: id }),
+    selectClip: (id) => set(selection(id ? [id] : [])),
+    setSelection: (ids, primary) => set(selection(ids, primary)),
+    toggleClipSelection: (id) => {
+      const { selectedClipIds } = get();
+      set(selectedClipIds.includes(id) ? selection(selectedClipIds.filter((x) => x !== id)) : selection([...selectedClipIds, id]));
+    },
+    selectClipRange: (id) => {
+      const { project, selectedClipId } = get();
+      const ids = project.clips.map((clip) => clip.id);
+      const from = selectedClipId ? ids.indexOf(selectedClipId) : -1;
+      const to = ids.indexOf(id);
+      if (to < 0) return;
+      if (from < 0) { set(selection([id])); return; }
+      // Keep the anchor as the primary clip so a further Shift+click extends from the same place.
+      set(selection(ids.slice(Math.min(from, to), Math.max(from, to) + 1), selectedClipId));
+    },
     setZoom: (zoom) => set({ zoom: Math.max(4, Math.min(400, zoom)) }),
     undo: () => {
       const { past, project, future } = get();
       if (past.length === 0) return;
       lastMerge = { key: '', at: 0 };
       set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] });
+      pruneSelection();
     },
     redo: () => {
       const { past, project, future } = get();
       if (future.length === 0) return;
       lastMerge = { key: '', at: 0 };
       set({ project: future[0], past: [...past, project], future: future.slice(1) });
+      pruneSelection();
     },
     rename: (name) => commit((p) => ({ ...p, name }), 'rename'),
     setResolution: (width, height) => commit((p) => ({ ...p, settings: { ...p.settings, width, height } })),
@@ -173,8 +219,7 @@ export const useEditor = create<EditorState>((set, get) => {
         clips: p.clips.filter((clip) => clip.assetId !== id),
         audio: p.audio?.assetId === id ? null : p.audio,
       }));
-      const selected = get().selectedClipId;
-      if (selected && !get().project.clips.some((clip) => clip.id === selected)) set({ selectedClipId: null });
+      pruneSelection();
     },
     addToTimeline: (assetId, index) => {
       const asset = assetOf(get().project, assetId);
@@ -193,12 +238,25 @@ export const useEditor = create<EditorState>((set, get) => {
         clips.splice(index ?? clips.length, 0, clip);
         return { ...p, clips };
       });
-      set({ selectedClipId: clip.id });
+      set(selection([clip.id]));
     },
-    removeClip: (id) => {
-      commit((p) => ({ ...p, clips: p.clips.filter((clip) => clip.id !== id) }));
-      if (get().selectedClipId === id) set({ selectedClipId: null });
+    removeClip: (id) => get().removeClips([id]),
+    removeClips: (ids) => {
+      commit((p) => {
+        const clips = p.clips.filter((clip) => !ids.includes(clip.id));
+        return clips.length === p.clips.length ? p : { ...p, clips };
+      });
+      pruneSelection();
     },
+    moveClips: (ids, toIndex) => commit((p) => {
+      const moving = p.clips.filter((clip) => ids.includes(clip.id));
+      if (!moving.length) return p;
+      const before = p.clips.slice(0, Math.max(0, toIndex)).filter((clip) => ids.includes(clip.id)).length;
+      const rest = p.clips.filter((clip) => !ids.includes(clip.id));
+      const clips = [...rest];
+      clips.splice(Math.max(0, Math.min(rest.length, toIndex - before)), 0, ...moving);
+      return clips.every((clip, i) => clip === p.clips[i]) ? p : { ...p, clips };
+    }),
     moveClip: (id, toIndex) => commit((p) => {
       const from = p.clips.findIndex((clip) => clip.id === id);
       if (from < 0) return p;
@@ -230,7 +288,7 @@ export const useEditor = create<EditorState>((set, get) => {
         clips.splice(index, 1, left, second);
         return { ...p, clips };
       });
-      if (right.id) set({ selectedClipId: right.id });
+      if (right.id) set(selection([right.id]));
     },
     setClipDuration: (id, duration) => mapClip(id, (clip, p) => ({
       ...clip, duration: Math.max(MIN_CLIP_DURATION, Math.min(maxDuration(p, clip), duration)),
@@ -252,7 +310,7 @@ export const useEditor = create<EditorState>((set, get) => {
         next.splice(Math.max(0, Math.min(next.length, index)), 0, ...copies);
         return { ...project, clips: next };
       });
-      set({ selectedClipId: copies[copies.length - 1].id });
+      set(selection(copies.map((clip) => clip.id)));
       return copies.map((clip) => clip.id);
     },
     duplicateClips: (ids) => {

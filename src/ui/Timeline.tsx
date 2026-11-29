@@ -10,19 +10,22 @@ import { formatTime, placeClips, projectDuration, effectiveTransitionDuration } 
 import { SNAP_PX, snapTargets, snapTime, type SnapSources } from '../project/snap';
 import { DND, transitionLabel } from '../project/transitions';
 import { MIN_CLIP_DURATION, type MediaAsset, type PlacedClip, type Transition } from '../project/types';
-import { splitAtPlayhead } from './commands';
+import { deleteSelection, splitAtPlayhead } from './commands';
 import { importAndAdd } from './SidePanel';
 import { TIMELINE_ORIGIN, clientToContentX, scrollToKeep, timeToX as scaleX, xToTime as scaleT } from './timelineScale';
 
 type Drag =
-  | { kind: 'move'; clipId: string; startX: number; dx: number; dropIndex: number | null }
+  /** `ids`: every clip that moves (the selection when the grabbed clip is part of it). */
+  | { kind: 'move'; clipId: string; ids: string[]; startX: number; dx: number; dropIndex: number | null }
   /** `delta`: seconds the dragged edge has moved (snapped). */
   | { kind: 'trim'; clipId: string; edge: 'left' | 'right'; startX: number; delta: number };
 
 export function Timeline() {
   const project = useEditor((s) => s.project);
   const zoom = useEditor((s) => s.zoom);
-  const selectedClipId = useEditor((s) => s.selectedClipId);
+  const selectedClipIds = useEditor((s) => s.selectedClipIds);
+  const selected = useMemo(() => new Set(selectedClipIds), [selectedClipIds]);
+  const selectedCount = project.clips.filter((clip) => selected.has(clip.id)).length;
   const editor = useEditor.getState();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -121,10 +124,18 @@ export function Timeline() {
   const beginClipDrag = (event: ReactPointerEvent, p: PlacedClip, kind: 'move' | 'left' | 'right') => {
     if (event.button !== 0) return;
     event.stopPropagation();
-    editor.selectClip(p.clip.id);
+    const id = p.clip.id;
+    // Ctrl+click adds or removes a clip, Shift+click selects a range; neither starts a drag.
+    if (kind === 'move' && (event.ctrlKey || event.metaKey)) { editor.toggleClipSelection(id); return; }
+    if (kind === 'move' && event.shiftKey) { editor.selectClipRange(id); return; }
+    // Grabbing a clip that's part of a multi-selection moves them all; a plain click (no drag) selects just it.
+    const group = useEditor.getState().selectedClipIds;
+    const inGroup = kind === 'move' && group.length > 1 && group.includes(id);
+    if (inGroup) editor.setSelection(group, id);
+    else editor.selectClip(id);
     const startX = event.clientX;
     let current: Drag = kind === 'move'
-      ? { kind: 'move', clipId: p.clip.id, startX, dx: 0, dropIndex: null }
+      ? { kind: 'move', clipId: id, ids: inGroup ? group : [id], startX, dx: 0, dropIndex: null }
       : { kind: 'trim', clipId: p.clip.id, edge: kind, startX, delta: 0 };
     // A trimmed edge snaps to the playhead, lyric starts, the song's end and the cuts before this clip (later cuts
     // slide with the trim on the magnetic track). A moved clip can only land on a cut: its drop marker shows where.
@@ -151,9 +162,14 @@ export function Timeline() {
       window.removeEventListener('pointerup', up);
       setDrag(null);
       setSnapLine(null);
-      if (!moved) { if (kind === 'move') player.seek(snapTo(xToTime(startX), targets(), event.altKey)); setSnapLine(null); return; }
+      if (!moved) {
+        if (inGroup) editor.selectClip(id);
+        if (kind === 'move') player.seek(snapTo(xToTime(startX), targets(), event.altKey));
+        setSnapLine(null);
+        return;
+      }
       const state = useEditor.getState();
-      if (current.kind === 'move' && current.dropIndex !== null) state.moveClip(current.clipId, current.dropIndex);
+      if (current.kind === 'move' && current.dropIndex !== null) state.moveClips(current.ids, current.dropIndex);
       else if (current.kind === 'trim') {
         const delta = current.delta;
         if (current.edge === 'right') state.setClipDuration(current.clipId, p.clip.duration + delta);
@@ -191,6 +207,46 @@ export function Timeline() {
     return { left, width };
   };
 
+  // ---- box selection: drag from any empty spot; clips under the box's span are selected once it reaches the video
+  // track. Ctrl or Shift adds to the selection. A click on an empty spot clears it.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const videoTrackRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const beginBox = (event: ReactPointerEvent) => {
+    const target = event.target as HTMLElement;
+    const empty = target === event.currentTarget || target === contentRef.current || target.classList.contains('track');
+    if (event.button !== 0 || !empty) return;
+    const el = scrollRef.current!;
+    const point = (e: { clientX: number; clientY: number }) => {
+      const rect = contentRef.current!.getBoundingClientRect();
+      return { x: clientToContentX(e.clientX, el.getBoundingClientRect().left, el.scrollLeft), y: e.clientY - rect.top };
+    };
+    const start = point(event);
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+    const initial = additive ? useEditor.getState().selectedClipIds : [];
+    let moved = false;
+    const move = (e: PointerEvent) => {
+      const at = point(e);
+      if (!moved && Math.hypot(at.x - start.x, at.y - start.y) < 4) return;
+      moved = true;
+      setBox({ x0: start.x, y0: start.y, x1: at.x, y1: at.y });
+      const track = videoTrackRef.current!;
+      const [top, bottom] = [Math.min(start.y, at.y), Math.max(start.y, at.y)];
+      const hitsTrack = bottom >= track.offsetTop && top <= track.offsetTop + track.offsetHeight;
+      const [t0, t1] = [scaleT(Math.min(start.x, at.x), zoom), scaleT(Math.max(start.x, at.x), zoom)];
+      const inBox = hitsTrack ? placed.filter((p) => p.end > t0 && p.start < t1).map((p) => p.clip.id) : [];
+      editor.setSelection([...initial, ...inBox]);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      setBox(null);
+      if (!moved && !additive) editor.selectClip(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   // ---- drops from the libraries
   const onTrackDragOver = (event: React.DragEvent) => {
     const types = event.dataTransfer.types;
@@ -218,31 +274,32 @@ export function Timeline() {
     <section className="card timeline">
       <div className="timeline-toolbar">
         <Tooltip content="Split at playhead (S)" relationship="label"><Button appearance="subtle" icon={<Cut24Regular />} disabled={!placed.length} onClick={splitAtPlayhead} /></Tooltip>
-        <Tooltip content="Delete selected clip (Del)" relationship="label">
-          <Button appearance="subtle" icon={<Delete24Regular />} disabled={!selectedClipId} onClick={() => selectedClipId && editor.removeClip(selectedClipId)} />
+        <Tooltip content={selectedCount > 1 ? `Delete ${selectedCount} clips (Del)` : 'Delete selected clip (Del)'} relationship="label">
+          <Button appearance="subtle" icon={<Delete24Regular />} disabled={!selectedCount} onClick={deleteSelection} />
         </Tooltip>
+        {selectedCount > 1 && <span className="selection-count">{selectedCount} clips selected</span>}
         <div className="spacer" />
         <Tooltip content="Zoom out" relationship="label"><Button appearance="subtle" icon={<ZoomOut24Regular />} onClick={() => zoomBy(1 / 1.4)} /></Tooltip>
         <Tooltip content="Zoom in" relationship="label"><Button appearance="subtle" icon={<ZoomIn24Regular />} onClick={() => zoomBy(1.4)} /></Tooltip>
         <Tooltip content="Zoom to fit" relationship="label"><Button appearance="subtle" icon={<ArrowFit24Regular />} onClick={fit} /></Tooltip>
       </div>
-      <div className="timeline-scroll" ref={scrollRef} onPointerDown={(e) => { if (e.target === e.currentTarget) editor.selectClip(null); }}>
-        <div className="timeline-content" style={{ width: contentWidth }}>
+      <div className="timeline-scroll" ref={scrollRef} onPointerDown={beginBox}>
+        <div className="timeline-content" ref={contentRef} style={{ width: contentWidth }}>
           <Ruler zoom={zoom} width={contentWidth} onPointerDown={startScrub} />
 
           {/* video track */}
-          <div className="track video" onDragOver={onTrackDragOver} onDragLeave={() => setDropIndex(null)} onDrop={onTrackDrop}>
+          <div className="track video" ref={videoTrackRef} onDragOver={onTrackDragOver} onDragLeave={() => setDropIndex(null)} onDrop={onTrackDrop}>
             {placed.length === 0 && (
               <div className={`track-empty${dropIndex !== null ? ' over' : ''}`}><ImageMultiple24Regular fontSize={18} />Drag photos and videos here</div>
             )}
             {placed.map((p) => {
               const asset = assetsById.get(p.clip.assetId);
               const { left, width } = geometry(p);
-              const dragging = drag?.kind === 'move' && drag.clipId === p.clip.id;
+              const dragging = drag?.kind === 'move' && drag.ids.includes(p.clip.id);
               return (
                 <div
                   key={p.clip.id}
-                  className={`clip${selectedClipId === p.clip.id ? ' selected' : ''}${dragging ? ' dragging' : ''}`}
+                  className={`clip${selected.has(p.clip.id) ? ' selected' : ''}${dragging ? ' dragging' : ''}`}
                   style={{ left, width }}
                   onPointerDown={(e) => beginClipDrag(e, p, 'move')}
                   onDragOver={(e) => { if (e.dataTransfer.types.includes(DND.effect)) { e.preventDefault(); e.stopPropagation(); } }}
@@ -294,6 +351,7 @@ export function Timeline() {
 
           <Playhead zoom={zoom} scrollRef={scrollRef} />
           {snapLine !== null && <div className="snap-line" style={{ left: timeToX(snapLine) }} />}
+          {box && <div className="select-box" style={{ left: Math.min(box.x0, box.x1), top: Math.min(box.y0, box.y1), width: Math.abs(box.x1 - box.x0), height: Math.abs(box.y1 - box.y0) }} />}
         </div>
       </div>
     </section>

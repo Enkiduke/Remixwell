@@ -19,8 +19,8 @@ let clipboard: VideoClip[] = [];
 
 /** The clips to act on: the selection, in timeline order. */
 export function selectedClips(): VideoClip[] {
-  const { project, selectedClipId } = useEditor.getState();
-  return project.clips.filter((clip) => clip.id === selectedClipId);
+  const { project, selectedClipIds } = useEditor.getState();
+  return project.clips.filter((clip) => selectedClipIds.includes(clip.id));
 }
 
 export function copySelection(): number {
@@ -41,4 +41,10 @@ export function pasteAtPlayhead(): number {
 
 export function duplicateSelection(): number {
   return useEditor.getState().duplicateClips(selectedClips().map((clip) => clip.id)).length;
+}
+
+export function deleteSelection(): number {
+  const ids = selectedClips().map((clip) => clip.id);
+  if (ids.length) useEditor.getState().removeClips(ids);
+  return ids.length;
 }
