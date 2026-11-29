@@ -84,10 +84,15 @@ Everything above was tested with generated media. These checks may turn up bugs 
      the expected one (47.5 dB vs 42–45 dB for neighbours). Preview: the gain nodes follow the same envelope while
      playing. A clip started from pause begins ~0.25 s behind and is eased in by playback rate within ~3 s. Not
      measured: the preview's actual speaker output.
-2. **Rotated phone clips.** Clips with a rotation matrix in `tkhd` play correctly in the preview because `<video>`
+2. [x] **Rotated phone clips.** Clips with a rotation matrix in `tkhd` play correctly in the preview because `<video>`
    handles it, but export falls back to slow seeking.
    - Read the matrix in `ClipDecoder` and apply the rotation in the media shader or at texture upload.
    - Done when a portrait phone clip exports through WebCodecs with the same orientation as the preview.
+   - Done 2026-11-28: `ClipDecoder` reads the matrix (quarter turns; mirrored tracks still seek) and the media shader
+     samples the stored frame turned upright. Checked with clips made from yours (H.264 at 90°, 180° and 270°, HEVC 60
+     fps at 90°, plus an unrotated portrait clip). All decode in order, same orientation as the seeking path (which
+     uses the preview's `<video>` upload): 180° and unrotated are mostly bit-exact; 90°/270° are 46–48 dB PSNR,
+     SSIM ≥ 0.989 (about one code level). The 50 s test project exported in 37 s instead of 240 s.
 3. **Relink missing media.** Projects flag files that moved, but there's no way to fix them.
    - Add a "Locate…" action on missing assets.
    - Bonus: once one file is relinked, search the same folder for the other missing files.

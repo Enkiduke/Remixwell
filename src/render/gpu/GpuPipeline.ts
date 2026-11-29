@@ -17,6 +17,11 @@ export interface ClipRender {
   mediaStamp: number;
   /** Identity of the texture to reuse when `media` is a new object every frame (decoded VideoFrames). */
   mediaKey?: object;
+  /**
+   * Clockwise quarter turns to show the media upright (a phone clip's track matrix). Only for decoded VideoFrames,
+   * which arrive as stored; <video> and images are already upright.
+   */
+  mediaRotation?: 0 | 1 | 2 | 3;
   transform: ClipTransform;
   effects: EffectInstance[];
   /** Seconds since the clip started, and its length (for camera motion). */
@@ -185,8 +190,10 @@ export class GpuPipeline {
       return;
     }
     const t = input.transform;
+    const turns = input.mediaRotation ?? 0;
     gpu.draw(program, target, { uPhoto: texture.tex }, {
-      ...this.frameUniforms(input, 0), uRes: [target.w, target.h], uImgAspect: texture.width / texture.height,
+      ...this.frameUniforms(input, 0), uRes: [target.w, target.h], uRotation: turns,
+      uImgAspect: turns % 2 ? texture.height / texture.width : texture.width / texture.height,
       uFit: t.fit === 'contain' ? 1 : 0, uUserScale: t.scale, uOffset: [t.offsetX, t.offsetY],
     });
   }

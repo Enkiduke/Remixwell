@@ -6,9 +6,24 @@ import { createFile, DataStream, Endianness, MP4BoxBuffer, type Sample, type Tra
  * each frame once, in order, and hands back VideoFrames the GPU uploads directly.
  *
  * MP4 / MOV only (demuxed with mp4box). `open` returns null for anything it can't handle exactly like the <video>
- * element would (other containers, unsupported codecs, rotated tracks), and the caller falls back to seeking.
+ * element would (other containers, unsupported codecs, mirrored tracks), and the caller falls back to seeking. Rotated
+ * tracks (portrait phone clips) are decoded as stored; `rotation` says how to turn them upright.
  */
 const MAX_BYTES = 2 * 1024 ** 3;
+
+/**
+ * Clockwise quarter turns from an MP4 track matrix [a b u; c d v; x y w] (a..d in 16.16 fixed point), as players
+ * apply it: 0 for none, null for anything that isn't a plain rotation (mirroring, skew, scaling).
+ */
+export function matrixRotation(m: ArrayLike<number> | undefined): 0 | 1 | 2 | 3 | null {
+  if (!m) return 0;
+  const [a, b, c, d] = [m[0], m[1], m[3], m[4]].map((v) => Math.round(v / 65536));
+  if (a === 1 && b === 0 && c === 0 && d === 1) return 0;
+  if (a === 0 && b === 1 && c === -1 && d === 0) return 1;
+  if (a === -1 && b === 0 && c === 0 && d === -1) return 2;
+  if (a === 0 && b === -1 && c === 1 && d === 0) return 3;
+  return null;
+}
 
 export class ClipDecoder {
   private decoder: VideoDecoder;
@@ -21,10 +36,13 @@ export class ClipDecoder {
   private wake: (() => void) | null = null;
   /** Presentation time of the track's first frame, in track units; the <video> element starts its clock there. */
   private origin: number;
+  /** Clockwise quarter turns that show the frames upright (from the track matrix, as phones record portrait). */
+  readonly rotation: 0 | 1 | 2 | 3;
 
-  private constructor(config: VideoDecoderConfig, samples: Sample[], origin: number) {
+  private constructor(config: VideoDecoderConfig, samples: Sample[], origin: number, rotation: 0 | 1 | 2 | 3) {
     this.samples = samples;
     this.origin = origin;
+    this.rotation = rotation;
     this.decoder = new VideoDecoder({
       output: (frame) => { this.frames.push(frame); this.frames.sort((a, b) => a.timestamp - b.timestamp); this.poke(); },
       error: (error) => { this.error = error; this.poke(); },
@@ -74,8 +92,8 @@ export class ClipDecoder {
     file.flush();
     if (failed) return 'the MP4/MOV could not be parsed';
     if (!track || samples.length === 0) return 'no video track';
-    const m = track.matrix as unknown as ArrayLike<number> | undefined;
-    if (m && (m[0] !== 65536 || m[1] !== 0 || m[3] !== 0 || m[4] !== 65536)) return 'rotated or mirrored track';
+    const rotation = matrixRotation(track.matrix as unknown as ArrayLike<number> | undefined);
+    if (rotation === null) return 'mirrored or skewed track';
 
     const trak = file.getTrackById(track.id);
     let description: Uint8Array | undefined;
@@ -108,7 +126,7 @@ export class ClipDecoder {
     for (let i = first + 1; i < samples.length; i++) if (samples[i].is_sync && at(samples[i]) > end + 0.5) { last = i; break; }
     const range = samples.slice(first, last);
     samples.forEach((s, i) => { if (i < first || i >= last) s.data = undefined; }); // drop data we'll never decode
-    return new ClipDecoder(config, range, origin);
+    return new ClipDecoder(config, range, origin, rotation);
   }
 
   private feed(count: number) {

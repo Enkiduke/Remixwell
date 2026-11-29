@@ -15,12 +15,19 @@ vec2 fitUv(vec2 uv){ vec2 s = fitScale(); vec2 c = 0.5 + (uOffset - 0.5) * max(1
 vec2 coverUv(vec2 uv){ float sa = asp(); float ia = uImgAspect; vec2 s = sa > ia ? vec2(1.0, ia / sa) : vec2(sa / ia, 1.0); return (uv - 0.5) * s + 0.5; }`;
 
 /** Photo / video source with the clip's camera motion. Anything the picture does not cover shows a dimmed blur of it. */
-export const MEDIA_FRAGMENT = `uniform sampler2D uPhoto; ${FIT}
+export const MEDIA_FRAGMENT = `uniform sampler2D uPhoto; uniform float uRotation; ${FIT}
+// Upright picture uv -> stored texture uv, for media shown turned clockwise by uRotation quarter turns.
+vec2 stored(vec2 q){
+  if (uRotation < 0.5) return q;
+  if (uRotation < 1.5) return vec2(1.0 - q.y, q.x);
+  if (uRotation < 2.5) return 1.0 - q;
+  return vec2(q.y, 1.0 - q.x);
+}
 void main(){
   vec2 uv = camUv(vUv); vec2 q = fitUv(uv);
-  vec3 col = texture(uPhoto, q).rgb;
+  vec3 col = texture(uPhoto, stored(q)).rgb;
   float inside = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
-  if (inside < 0.5) col = textureLod(uPhoto, clamp(coverUv(uv), 0.0, 1.0), 6.0).rgb * 0.45;
+  if (inside < 0.5) col = textureLod(uPhoto, stored(clamp(coverUv(uv), 0.0, 1.0)), 6.0).rgb * 0.45;
   o = vec4(col, 1.0);
 }`;
 

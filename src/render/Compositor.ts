@@ -52,7 +52,7 @@ export class Compositor {
    */
   sequentialDecode = false;
   private decoders = new Map<string, Promise<ClipDecoder | null>>();
-  private decoded = new Map<string, VideoFrame>();
+  private decoded = new Map<string, { frame: VideoFrame; rotation: 0 | 1 | 2 | 3 }>();
   private textureKeys = new Map<string, object>();
   private decodedLogged = new Set<string>();
   /**
@@ -309,7 +309,7 @@ export class Compositor {
       this.decoders.set(clip.id, Promise.resolve(null));
     }
     if (!frame) { this.decoded.delete(clip.id); return false; }
-    this.decoded.set(clip.id, frame);
+    this.decoded.set(clip.id, { frame, rotation: decoder.rotation });
     return true;
   }
 
@@ -319,11 +319,13 @@ export class Compositor {
     let media: ClipRender['media'] = null;
     let stamp = 0;
     let mediaKey: object | undefined;
+    let mediaRotation: ClipRender['mediaRotation'];
     const decoded = this.sequentialDecode ? this.decoded.get(clip.id) : undefined;
     if (asset?.kind === 'image') media = this.image(asset);
     else if (decoded) {
-      media = decoded;
-      stamp = decoded.timestamp;
+      media = decoded.frame;
+      stamp = decoded.frame.timestamp;
+      mediaRotation = decoded.rotation;
       mediaKey = this.textureKeys.get(clip.id) ?? this.textureKeys.set(clip.id, {}).get(clip.id);
     } else if (asset?.kind === 'video') {
       const video = this.video(clip.id, asset);
@@ -335,6 +337,7 @@ export class Compositor {
       media,
       mediaStamp: stamp,
       mediaKey,
+      mediaRotation,
       transform: clip.transform,
       effects: clip.effects,
       clipTime,
