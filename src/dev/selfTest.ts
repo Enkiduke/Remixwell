@@ -88,6 +88,12 @@ export interface SelfTestOptions {
   checks?: boolean;
   /** With `media.files`: second clip at 50% volume, third trimmed 1.5 s at the start, fourth split at 2 s (clip audio check). */
   edits?: boolean;
+  /**
+   * Copy check: after the usual setup, duplicate the first two clips (Ctrl+D's store path) so they play again right
+   * after themselves, effects, framing and transition included. No lyrics, so the copies' frames can be compared
+   * exactly with the originals'.
+   */
+  copies?: boolean;
 }
 
 async function importPaths(paths: string[]): Promise<MediaAsset[]> {
@@ -164,8 +170,13 @@ export async function runSelfTest(outputPath: string, options: SelfTestOptions =
       const looks = ['crossfade', 'circle', 'slideLeft', 'dipBlack', 'wipeLeft'] as const;
       for (let i = 1; i < built.length; i++) s.setTransition(built[i].id, { type: looks[(i - 1) % looks.length], duration: 0.8 });
       s.addEffect(built[0].id, 'vignette');
+      if (options.copies) {
+        built = useEditor.getState().project.clips;
+        const ids = useEditor.getState().duplicateClips(built.slice(0, 2).map((c) => c.id));
+        log(`copies: duplicated ${ids.length} clips`);
+      }
 
-      s.setLyrics({ lines: [
+      if (!options.copies) s.setLyrics({ lines: [
         { id: 0, startTime: 0.3, endTime: 2.8, text: 'Morning light across the floor' },
         { id: 1, startTime: 2.8, endTime: 5.5, text: 'Missing you out loud' },
         { id: 2, startTime: 5.5, endTime: 8.5, text: 'Every quiet room is crowded now' },

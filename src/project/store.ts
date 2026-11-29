@@ -71,6 +71,13 @@ interface EditorState {
   /** Moves the clip's start by `delta` seconds (trim from the left). */
   trimClipStart(id: string, delta: number): void;
   updateClip(id: string, patch: Partial<VideoClip>): void;
+  /**
+   * Inserts copies of `clips` at `index` (new ids, effects copied; framing, volume and transition kept) as one undo
+   * step, and selects them. Clips whose media is no longer in the project are skipped. Returns the new ids.
+   */
+  insertClipCopies(clips: VideoClip[], index: number): string[];
+  /** Copies the given clips in place, right after the last of them. */
+  duplicateClips(ids: string[]): string[];
   setTransition(clipId: string, transition: Transition | undefined): void;
   setTransitionAll(transition: Transition | undefined): void;
 
@@ -236,6 +243,25 @@ export const useEditor = create<EditorState>((set, get) => {
       const d = Math.max(minDelta, Math.min(clip.duration - MIN_CLIP_DURATION, delta));
       return { ...clip, inPoint: isVideo ? clip.inPoint + d : 0, duration: clip.duration - d };
     }),
+    insertClipCopies: (clips, index) => {
+      const p = get().project;
+      const copies = clips.filter((clip) => assetOf(p, clip.assetId)).map(cloneClip);
+      if (!copies.length) return [];
+      commit((project) => {
+        const next = [...project.clips];
+        next.splice(Math.max(0, Math.min(next.length, index)), 0, ...copies);
+        return { ...project, clips: next };
+      });
+      set({ selectedClipId: copies[copies.length - 1].id });
+      return copies.map((clip) => clip.id);
+    },
+    duplicateClips: (ids) => {
+      const { clips } = get().project;
+      const chosen = clips.filter((clip) => ids.includes(clip.id));
+      if (!chosen.length) return [];
+      const after = Math.max(...chosen.map((clip) => clips.indexOf(clip))) + 1;
+      return get().insertClipCopies(chosen, after);
+    },
     updateClip: (id, patch) => mapClip(id, (clip) => ({ ...clip, ...patch }), `clip:${id}:${Object.keys(patch).join()}`),
     setTransition: (clipId, transition) => mapClip(clipId, (clip) => ({ ...clip, transitionIn: transition }), transition ? `tr:${clipId}:${transition.type}` : undefined),
     setTransitionAll: (transition) => commit((p) => ({
@@ -304,6 +330,17 @@ export const useEditor = create<EditorState>((set, get) => {
     setAudioBalance: (balance) => commit((p) => ({ ...p, audioBalance: Math.max(-1, Math.min(1, balance)) }), 'audioBalance'),
   };
 });
+
+/** A deep copy of a clip with fresh ids (its own and its effects'). */
+export function cloneClip(clip: VideoClip): VideoClip {
+  return {
+    ...clip,
+    id: newId('clip'),
+    transform: { ...clip.transform },
+    effects: clip.effects.map((effect) => ({ ...effect, id: newId('fx'), params: { ...effect.params } })),
+    transitionIn: clip.transitionIn && { ...clip.transitionIn },
+  };
+}
 
 function normalizeLine(line: LyricLine): LyricLine {
   const startTime = Math.max(0, line.startTime);

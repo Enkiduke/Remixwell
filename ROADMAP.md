@@ -156,8 +156,18 @@ Everything above was tested with generated media. These checks may turn up bugs 
     3.12 s, no line; to 5.5 s → the lyric start 5.6 s; second clip's left edge → 5.6 s (in-point 0.6 s); last clip
     to the playhead at 21 s; scrub at 14.85 s → the 15 s cut (Alt: 14.85); a 10 s video can't be stretched; each
     undone cleanly. UI only (same store actions as before), so no export check.
-- [ ] **Copy/paste clips:** Ctrl+C / Ctrl+V at the playhead, Ctrl+D duplicates; keeps effects, framing, volume and
+- [x] **Copy/paste clips:** Ctrl+C / Ctrl+V at the playhead, Ctrl+D duplicates; keeps effects, framing, volume and
   transition.
+  - Done 2026-11-28. A paste lands on the cut under the playhead (within half a frame), otherwise right after the clip
+    the playhead is in, so nothing gets split; the playhead moves to the pasted clips and they're selected. Ctrl+D
+    puts the copy right after the original. Copies get new ids (their effects too) and keep the trim, effects,
+    framing and motion, volume/mute and transition; one undo step each. Ctrl+C leaves selected page text alone.
+    Checked: unit tests (paste position, deep copy, undo, missing media); in the browser on your media through the
+    real key events (paste inside the photo → after it, playhead to 5 s; Ctrl+D; two undos back to the start; editing
+    a pasted effect leaves the original's alone). Export: self-test `"copies":true` (README) duplicates the first two
+    clips, exported lossless at 1080p30: the video copy's frames are bit-identical to the original's (276/276
+    framemd5); the photo copy is 48–81 dB PSNR from the original, because its vignette is audio-reactive and different
+    music plays under it.
 - [ ] **Select several clips** (Ctrl/Shift+click, a box on the video track); delete, move or copy them together.
 - [ ] **Ripple-delete options:** close the gap (today's magnetic behaviour) vs. leave a gap or black hold.
 - [ ] **Filmstrip thumbnails** on video clips that follow trims; scrolling and zooming stay smooth.

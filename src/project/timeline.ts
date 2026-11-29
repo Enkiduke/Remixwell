@@ -70,6 +70,22 @@ export function cutTimes(placed: PlacedClip[]): number[] {
   return [0, ...placed.map((p) => p.end)];
 }
 
+/**
+ * Where a paste lands on the magnetic track: at the cut under the playhead (within half a frame), otherwise right
+ * after the clip the playhead is in, so nothing gets split. Past the last clip it appends.
+ */
+export function pasteIndex(clips: VideoClip[], time: number, fps: number): number {
+  const tolerance = 0.5 / fps;
+  let start = 0;
+  for (let i = 0; i < clips.length; i++) {
+    if (Math.abs(time - start) <= tolerance) return i;
+    const end = start + clips[i].duration;
+    if (time < end - tolerance) return i + 1;
+    start = end;
+  }
+  return clips.length;
+}
+
 export function formatTime(seconds: number, withFraction = false): string {
   const safe = Math.max(0, seconds);
   const m = Math.floor(safe / 60);

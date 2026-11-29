@@ -11,7 +11,7 @@ import { Properties } from './Properties';
 import { Timeline } from './Timeline';
 import { TopBar } from './TopBar';
 import { ToastHost } from './toast';
-import { splitAtPlayhead } from './commands';
+import { copySelection, duplicateSelection, pasteAtPlayhead, splitAtPlayhead } from './commands';
 import { cmdOpen, cmdSave } from './fileCommands';
 
 export function App() {
@@ -64,6 +64,9 @@ function useKeyboardShortcuts() {
       if (event.code === 'Space') { event.preventDefault(); player.toggle(); }
       else if (ctrl && event.key.toLowerCase() === 'z' && !event.shiftKey) { event.preventDefault(); editor.undo(); }
       else if (ctrl && (event.key.toLowerCase() === 'y' || (event.key.toLowerCase() === 'z' && event.shiftKey))) { event.preventDefault(); editor.redo(); }
+      else if (ctrl && event.key.toLowerCase() === 'c' && !event.shiftKey && !window.getSelection()?.toString()) { if (copySelection()) event.preventDefault(); }
+      else if (ctrl && event.key.toLowerCase() === 'v' && !event.shiftKey) { if (pasteAtPlayhead()) event.preventDefault(); }
+      else if (ctrl && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelection(); }
       else if ((event.key === 'Delete' || event.key === 'Backspace') && editor.selectedClipId) { event.preventDefault(); editor.removeClip(editor.selectedClipId); }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); player.step(event.shiftKey ? -10 : -1); }
       else if (event.key === 'ArrowRight') { event.preventDefault(); player.step(event.shiftKey ? 10 : 1); }
